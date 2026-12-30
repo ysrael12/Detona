@@ -1,0 +1,33 @@
+@startuml detona-vpn-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-vpn — Components (C4 Level 3)
+
+Container_Boundary(vpn, "detona-vpn (VPN Gateway & Peer Provisioning)") {
+  Component(trait_vpn, "vpn::VpnProvider Trait", "Rust Trait", "Contrato extensível: sync_tunnel, add_peer, revoke_peer, status, teardown.")
+  Component(wg_prov, "wireguard::WireGuardProvider", "Netlink (wireguard genl / rtnetlink)", "Provedor padrão v1: cria interface `wg-mgmt` (e túneis Remote/S2S), aplica chaves/peers no kernel e coleta estatísticas (last handshake, rx/tx).")
+  Component(keygen, "crypto::KeyAndProfileGen", "x25519-dalek, qrcode", "Gera pares de chaves X25519 nativamente em Rust, monta arquivos .conf (split-tunnel para gerência) e QR Codes ASCII/SVG sem persistir chave privada do cliente.")
+  Component(ovpn_prov, "openvpn::OpenVpnProvider [Fase 4 - Futuro]", "OpenVPN / PKI (CA + Certs + CRL)", "Provedor planejado para ambientes restritivos (TCP/443), acoplado à mesma Security Zone `VPN_MGMT` / `VPN_REMOTE`.")
+}
+
+ContainerDb(secrets_store, "Secrets Store", "Filesystem (/var/lib/detona/secrets/, 0600)", "Chaves privadas do servidor (ex.: wg-mgmt.key); nunca no detona.toml")
+System_Ext(kernel_wg, "Linux Kernel WireGuard", "Módulo nativo wireguard + interface wg-mgmt")
+System_Ext(net_mgr, "detona-net & detona-backend", "Associa wg-mgmt à zona VPN_MGMT e gera regras WAN->UDP/51820 e VPN_MGMT->UI")
+System_Ext(ui_tui, "detona-cli (TUI Wizard) / detona-web", "Provisiona e revoga peers; exibe QR Code único")
+
+Rel(trait_vpn, wg_prov, "implementa (v1 padrão)", "Rust")
+Rel(trait_vpn, ovpn_prov, "implementará (Fase 4)", "Rust")
+Rel(ui_tui, trait_vpn, "add_peer / revoke_peer / status", "IPC")
+Rel(wg_prov, keygen, "gera X25519 + .conf + QR Code", "In-process")
+Rel(wg_prov, secrets_store, "lê/grava chave privada do servidor", "File I/O (0600)")
+Rel(wg_prov, kernel_wg, "configura interface, listen_port e peers", "Netlink (wireguard genl)")
+Rel(wg_prov, net_mgr, "registra iface na zona VPN_MGMT", "Zone Binding")
+
+note right of keygen
+  Invariante de Segurança:
+  A chave privada do cliente é exibida
+  uma única vez (QR/.conf) e descartada;
+  o firewall guarda apenas a public_key.
+end note
+@enduml

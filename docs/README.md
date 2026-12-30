@@ -5,7 +5,7 @@ O **Detona** é um **firewall de borda (gateway / perimeter firewall)** em Rust 
 ## Navegação
 
 ### Visão Geral, Modelagem C4 e Planejamento
-- [Modelagem C4 & ADRs (v1)](./v1/architecture/README.md) — Diagramas PlantUML (Contexto, Container, Componentes por módulo e Fluxos Dinâmicos) + 6 Architecture Decision Records (`ADR-0001`..`ADR-0006`).
+- [Modelagem C4 & ADRs (v1)](./v1/architecture/README.md) — Diagramas PlantUML (Contexto, Container, Componentes por módulo e Fluxos Dinâmicos) + 7 Architecture Decision Records (`ADR-0001`..`ADR-0007`).
 - [Arquitetura do Firewall de Borda](./architecture.md) — Diagnóstico do código atual, fluxo de pacotes no gateway (L2 → L7), planos de controle/dados e estrutura de Cargo Workspace.
 - [Plano de Melhorias (Roadmap)](./roadmap.md) — Fases 0 a 4 para evoluir do sniffer/dry-run atual até um NGFW de borda completo.
 - [Matriz de Features (pfSense vs. FortiGate vs. Detona)](./feature-matrix.md) — Mapeamento das capacidades de referência de mercado para os módulos do Detona.
@@ -29,3 +29,5 @@ O **Detona** é um **firewall de borda (gateway / perimeter firewall)** em Rust 
 | 12 | [Edge Routing, Multi-WAN & SD-WAN](./specs/12-routing-multiwan-sdwan.md) | Borda L3 · Failover, PBR & SLA Probes | Gateways / Multi-WAN · SD-WAN |
 | 13 | [Observability, Config & TUI Dashboard](./specs/13-observability-config-tui.md) | Operação · Logs, Métricas, Rollback & `ratatui` | Diagnostics & Config History · FortiView & Revisions |
 | 14 | [Deployment, Capabilities & Testes `netns`](./specs/14-deployment-and-testing-netns.md) | Produção & QA · `systemd`, Capabilities, `netns` | Appliance Hardening · Automated Edge Lab |
+| 15 | [VPN Gateway (WireGuard Padrão & Futuro OpenVPN)](./specs/15-vpn-wireguard-and-remote-access.md) | Borda · Túnel `wg-mgmt`, Peers/QR, `VpnProvider` | WireGuard/OpenVPN · SSL/IPsec VPN |
+| 16 | [Web UI, Autenticação/MFA & TUI Bootstrap Wizard](./specs/16-web-ui-auth-mfa-and-tui-wizard.md) | Management · Axum TLS, Argon2id + TOTP, TUI Setup | WebConfigurator + Console Menu · FortiOS GUI + 2FA |

@@ -36,6 +36,10 @@ OPTIONS:
   -v, --verbose          Aumenta verbosidade de diagnóstico
 
 COMMANDS:
+  setup                  Inicia o TUI Setup Wizard (interfaces, porta UI, admin, MFA, WireGuard)
+    --reset-admin             Redefine senha da conta administradora via console
+    --reset-mfa               Reconfigura segredo TOTP + recovery codes via console
+    --add-vpn-peer            Provisiona novo peer WireGuard exibindo QR Code / .conf
   validate               Valida sintaxe, referências, ciclos, uRPF, sysctl e nft dry-run
   diff                   Mostra diferença entre detona.toml e a revisão ativa no daemon
   apply                  Compila e aplica configuração atomicamente
@@ -54,6 +58,10 @@ COMMANDS:
   dos
     bans                      Lista IPs atualmente em @autobanned_v4/v6
     unban <IP>                Remove IP da lista de banimento
+  vpn
+    status                    Exibe status dos túneis WireGuard (handshakes, rx/tx)
+    peer add <TUNNEL> <NAME>  Cria peer WireGuard exibindo QR Code / .conf
+    peer revoke <TUNNEL> <ID> Revoga peer imediatamente no kernel
   tui                    Abre o Dashboard interativo ratatui em 6 abas
   daemon                 Inicia o processo detona-daemon (gerenciado pelo systemd)
 ```
@@ -94,6 +102,12 @@ pub struct FirewallConfig {
     pub observability: ObservabilityConfig,
     #[serde(default)]
     pub config_management: ConfigManagementConfig,
+    #[serde(default)]
+    pub web_ui: WebUiConfig,
+    #[serde(default)]
+    pub auth: AuthPolicyConfig,
+    #[serde(default)]
+    pub vpn: VpnConfig,
 }
 ```
 

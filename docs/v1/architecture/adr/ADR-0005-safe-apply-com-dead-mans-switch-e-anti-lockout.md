@@ -13,8 +13,8 @@ Um firewall de borda é frequentemente administrado remotamente via SSH. Uma ún
 
 Implementar duas camadas complementares de proteção operacional:
 
-1. **Anti-Lockout Rule (estilo pfSense):** para zonas marcadas com `allow_mgmt_input = true` (ex.: `MGMT` ou `LAN`), o compilador injeta automaticamente uma regra prioritária na chain `input` permitindo SSH/gerência configurada (com opção explícita de desativar para ambientes hardened).
-2. **Safe Apply / Dead-Man's Switch (estilo Juniper `commit confirmed` / FortiGate Safe Revert):** `detona apply --confirm-timeout 60` salva a revisão anterior, aplica a nova atomicamente e agenda um timer no daemon. Se `detona confirm` não for executado dentro do prazo, o daemon executa `backend.rollback()` automaticamente e registra `ConfigAudit(auto_rollback)`.
+1. **Anti-Lockout Rule (estilo pfSense):** para zonas marcadas com `allow_mgmt_input = true` (ex.: `MGMT`, `VPN_MGMT` ou `LAN`), o compilador injeta automaticamente regras prioritárias na chain `input` protegendo o acesso administrativo configurado — incluindo o túnel WireGuard (`WAN -> UDP/<wg_port>`) e a Web UI sobre `VPN_MGMT` (`VPN_MGMT -> TCP/<ui_port>`, ver [ADR-0007](./ADR-0007-web-ui-acesso-padrao-via-wireguard-mfa-e-setup-tui.md)) — com opção explícita de customização em ambientes hardened.
+2. **Safe Apply / Dead-Man's Switch (estilo Juniper `commit confirmed` / FortiGate Safe Revert):** `detona apply --confirm-timeout 60` (ou modal de confirmação na Web UI) salva a revisão anterior, aplica a nova atomicamente e agenda um timer no daemon. Se `detona confirm` (ou `/api/v1/config/confirm`) não for executado dentro do prazo, o daemon executa `backend.rollback()` automaticamente e registra `ConfigAudit(auto_rollback)`.
 
 ## Consequências
 

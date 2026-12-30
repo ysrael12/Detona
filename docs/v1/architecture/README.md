@@ -23,6 +23,8 @@ Modelagem arquitetural do **Detona** no padrão **C4 Model (PlantUML)** acompanh
 | `detona-dpi` | Novo (inspeção L7 inline) | [puml](./modules/detona-dpi/component.puml) · [png](./images/modules/detona-dpi/component.png) | [puml](./modules/detona-dpi/dynamic-l7-inspection-offload.puml) · [png](./images/modules/detona-dpi/dynamic-l7-inspection-offload.png) | [10](../../specs/10-dpi-app-control-dns-sni.md) |
 | `detona-intel` | Novo (feeds, GeoIP, DoS) | [puml](./modules/detona-intel/component.puml) · [png](./images/modules/detona-intel/component.png) | [puml](./modules/detona-intel/dynamic-portscan-autoban.puml) · [png](./images/modules/detona-intel/dynamic-portscan-autoban.png) | [08](../../specs/08-threat-feeds-geoip.md), [09](../../specs/09-dos-and-rate-limiting.md) |
 | `detona-obs` & `detona-cli` | `src/main.rs`, `src/interface_selector.rs`, `src/tcp_sniffer.rs` | [puml](./modules/detona-obs/component.puml) · [png](./images/modules/detona-obs/component.png) | — | [00](../../specs/00-config-schema-and-cli.md), [13](../../specs/13-observability-config-tui.md), [14](../../specs/14-deployment-and-testing-netns.md) |
+| `detona-vpn` | Novo (WireGuard padrão + futuro OpenVPN) | [puml](./modules/detona-vpn/component.puml) · [png](./images/modules/detona-vpn/component.png) | — | [15](../../specs/15-vpn-wireguard-and-remote-access.md) |
+| `detona-web` | Novo (Web UI Axum/TLS + Auth/MFA + TUI Setup) | [puml](./modules/detona-web/component.puml) · [png](./images/modules/detona-web/component.png) | [puml](./modules/detona-web/dynamic-tui-bootstrap-and-vpn-login.puml) · [png](./images/modules/detona-web/dynamic-tui-bootstrap-and-vpn-login.png) | [16](../../specs/16-web-ui-auth-mfa-and-tui-wizard.md) |
 
 ---
 
@@ -36,6 +38,7 @@ Modelagem arquitetural do **Detona** no padrão **C4 Model (PlantUML)** acompanh
 | [ADR-0004](./adr/ADR-0004-inspecao-l7-sem-mitm-com-offload-ct-mark.md) | Inspeção L7 por metadados (DNS/SNI/HTTP) sem MITM com offload via `ct mark` | Aceita | `detona-dpi`, `detona-backend` |
 | [ADR-0005](./adr/ADR-0005-safe-apply-com-dead-mans-switch-e-anti-lockout.md) | Safe Apply com *dead-man's switch* e regra Anti-Lockout na zona MGMT | Aceita | `detona-obs`, `detona-backend` |
 | [ADR-0006](./adr/ADR-0006-security-zones-exclusivas-e-urpf-loose-multiwan.md) | Security Zones exclusivas por interface e uRPF `loose` para Multi-WAN | Aceita | `detona-net`, `detona-core` |
+| [ADR-0007](./adr/ADR-0007-web-ui-acesso-padrao-via-wireguard-mfa-e-setup-tui.md) | Web UI acessível por padrão via VPN WireGuard, MFA obrigatório e bootstrap via TUI | Aceita | `detona-web`, `detona-vpn`, `detona-cli` |
 
 ---
 

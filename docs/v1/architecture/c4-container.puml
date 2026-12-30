@@ -4,52 +4,60 @@
 LAYOUT_WITH_LEGEND()
 title Detona Edge Firewall — Container Diagram (C4 Level 2)
 
-Person(netadmin, "Administrador de Rede", "Opera o firewall via terminal/SSH")
+Person(netadmin, "Administrador de Rede", "Faz setup pelo TUI e gerencia pela Web UI via VPN WireGuard")
 
 System_Boundary(detona_sys, "Detona Edge Firewall (Host Linux Gateway)") {
 
-  Container(cli_tui, "detona-cli (CLI & TUI Dashboard)", "Rust, clap, ratatui, crossterm", "CLI declarativa (validate/diff/apply/confirm/rollback/replay) e Dashboard TUI multi-aba. Evolução de src/main.rs e src/interface_selector.rs.")
+  Container(cli_tui, "detona-cli (CLI & TUI Setup/Dashboard)", "Rust, clap, ratatui, crossterm", "Wizard de setup inicial (porta UI, admin, MFA QR, WireGuard peer QR), recuperação local, CLI declarativa e TUI Dashboard. Evolução de src/main.rs e src/interface_selector.rs.")
 
-  Container(daemon, "detona-daemon (Control Plane & L7 Engine)", "Rust (detona-core, detona-net, detona-backend, detona-intel, detona-dpi, detona-obs)", "Compila políticas/NAT, gerencia revisões com dead-man's switch, roda workers NFQUEUE (DPI/IPS), probes Multi-WAN, sync de Threat Feeds e coleta NFLOG/métricas.")
+  Container(web_ui, "detona-web (Web UI & Management API)", "Rust, Axum, Rustls, Argon2id, TOTP, Embedded SPA", "Interface gráfica Web servida com TLS estrito (bind exclusivo em wg-mgmt por padrão), autenticação Admin + MFA TOTP, WebSocket live stats e Safe Apply.")
 
-  Container(kernel_dp, "Linux Kernel Data Plane", "nftables (table inet detona), nf_conntrack, tc (HTB/CAKE), Routing Tables + ip rules", "Fast-path de pacotes em linha: filtragem L3/L4 stateful, NAT (SNAT/DNAT/Masquerade), meters DoS, sets O(1), QoS e Policy-Based Routing.")
+  Container(daemon, "detona-daemon (Control Plane, VPN & L7 Engine)", "Rust (detona-core, detona-net, detona-vpn, detona-backend, detona-intel, detona-dpi, detona-obs)", "Compila políticas/NAT, gerencia túneis WireGuard (futuro OpenVPN), revisões com dead-man's switch, workers NFQUEUE (DPI/IPS), probes Multi-WAN e Threat Feeds.")
 
-  Container(pcap_obs, "Capture & Dry-Run Engine", "Rust (libpcap / AF_PACKET, etherparse)", "Observação passiva ao vivo, replay determinístico de arquivos .pcap e captura diagnóstica sob demanda. Evolução de src/filters/src/capture.rs (substitui tcp_sniffer.rs).")
+  Container(kernel_dp, "Linux Kernel Data Plane", "nftables (table inet detona), nf_conntrack, WireGuard (wg-mgmt), tc (HTB/CAKE), Routing/PBR", "Fast-path de pacotes: filtragem L3/L4 stateful, túnel WireGuard no kernel, NAT (SNAT/DNAT/Masquerade), meters DoS, sets O(1), QoS e Multi-WAN.")
 
-  ContainerDb(cfg_store, "Config & Revisions Store", "Filesystem (/etc/detona/, /var/lib/detona/revisions/)", "Armazena detona.toml ativo, snapshots versionados para rollback e cache de Threat Feeds/GeoIP (.mmdb).")
+  Container(pcap_obs, "Capture & Dry-Run Engine", "Rust (libpcap / AF_PACKET, etherparse)", "Observação passiva ao vivo, replay offline de .pcap e captura diagnóstica sob demanda. Evolução de src/filters/src/capture.rs.")
 
-  ContainerDb(log_store, "Local Event Log", "JSONL com rotação (/var/log/detona/events.jsonl)", "Auditoria local de tráfego, alertas DoS/DPI, transições de gateway e revisões de config.")
+  ContainerDb(cfg_store, "Config, Revisions & Secrets Store", "Filesystem (/etc/detona/, /var/lib/detona/{revisions,secrets,certs,auth.db})", "detona.toml ativo, snapshots de rollback, credenciais Argon2id/TOTP cifradas, chaves privadas WG (0600), certs TLS e cache de feeds.")
+
+  ContainerDb(log_store, "Local Event Log", "JSONL com rotação (/var/log/detona/events.jsonl)", "Auditoria de tráfego, logins/MFA, alertas DoS/DPI, transições Multi-WAN e revisões.")
 }
 
-System_Ext(nics, "Interfaces de Rede (WAN / LAN / DMZ / MGMT)", "NICs físicas, VLANs 802.1Q, bridges e WireGuard")
+System_Ext(nics, "Interfaces de Rede (WAN / LAN / DMZ / MGMT / wg-mgmt)", "NICs físicas, VLANs 802.1Q, bridges e interfaces WireGuard")
 System_Ext(threat_feeds, "Threat Feeds & GeoIP", "Listas HTTPS externas")
 System_Ext(siem, "SIEM / Prometheus", "Syslog RFC 5424 & scrape /metrics")
 
-Rel(netadmin, cli_tui, "Executa comandos e monitora", "TTY / SSH")
-Rel(cli_tui, daemon, "Comandos de controle, status, kill session, stream ao vivo", "Unix Domain Socket (JSON-RPC)")
-Rel(cli_tui, cfg_store, "Lê/valida detona.toml e exibe diffs", "File I/O")
-Rel(cli_tui, pcap_obs, "Executa replay offline .pcap e captura diagnóstica", "In-process / libpcap")
+Rel(netadmin, cli_tui, "Bootstrap inicial (detona setup) e recuperação", "Console / SSH")
+Rel(netadmin, kernel_dp, "Conecta túnel VPN administrativo", "WireGuard (UDP/51820)")
+Rel(netadmin, web_ui, "Gerencia políticas, NAT, VPN e monitora (dentro da VPN)", "HTTPS :8443 + MFA TOTP / WSS")
 
-Rel(daemon, cfg_store, "Carrega config, grava revisões e cache de feeds", "File I/O")
+Rel(cli_tui, daemon, "Comandos de controle, setup, confirm/rollback, stream", "Unix Domain Socket (JSON-RPC)")
+Rel(web_ui, daemon, "Mutações de config, Safe Apply, peers VPN, live telemetry", "Unix Domain Socket / In-process")
+Rel(web_ui, cfg_store, "Valida credenciais Argon2id/TOTP e carrega certs TLS", "File I/O (0600)")
+Rel(cli_tui, cfg_store, "Lê/valida detona.toml e grava bootstrap inicial", "File I/O")
+Rel(cli_tui, pcap_obs, "Replay offline .pcap e captura diagnóstica", "In-process / libpcap")
+
+Rel(daemon, cfg_store, "Carrega config, revisões, chaves WG e cache de feeds", "File I/O")
 Rel(daemon, log_store, "Grava eventos estruturados assíncronos", "Bounded Channel -> File I/O")
-Rel(daemon, kernel_dp, "Aplica ruleset/sets atômicos, rotas PBR, qdiscs tc e lê conntrack/NFLOG", "Netlink (nftnl, rtnetlink, nfnetlink, NFLOG)")
+Rel(daemon, kernel_dp, "Aplica table inet detona, peers WG, rotas PBR, tc e lê conntrack/NFLOG", "Netlink (nftnl, wireguard genl, rtnetlink, NFLOG)")
 Rel(kernel_dp, daemon, "Envia primeiros pacotes de fluxos L7 e recebe veredito + ct mark", "NFQUEUE (queue bypass)")
-Rel(kernel_dp, nics, "Recebe, filtra, traduz (NAT), molda (QoS) e encaminha pacotes", "Linux Network Stack")
+Rel(kernel_dp, nics, "Recebe, decripta WG, filtra, traduz (NAT), molda (QoS) e encaminha", "Linux Network Stack")
 Rel(pcap_obs, nics, "Captura passiva (não bloqueia)", "AF_PACKET / BPF")
 
 Rel(daemon, threat_feeds, "Sincroniza blocklists e DNSBL", "HTTPS")
-Rel(daemon, siem, "Envia eventos e expõe telemetria", "Syslog / HTTP :9108 (MGMT)")
+Rel(daemon, siem, "Envia eventos e expõe telemetria", "Syslog / HTTP :9108 (MGMT/VPN)")
+
+note right of web_ui
+  Bind padrão `vpn_only`:
+  escuta SOMENTE no IP de `wg-mgmt`
+  (ex.: 10.250.0.1:8443).
+  Nunca em 0.0.0.0 ou WAN.
+end note
 
 note right of kernel_dp
   Invariante:
   Detona gerencia apenas
   `table inet detona`.
   Nunca executa flush global.
-end note
-
-note right of pcap_obs
-  AF_PACKET apenas observa;
-  enforcement real ocorre no
-  Kernel Data Plane + NFQUEUE.
 end note
 @enduml

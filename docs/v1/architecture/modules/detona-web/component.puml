@@ -1,0 +1,36 @@
+@startuml detona-web-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-web — Components (C4 Level 3)
+
+Container_Boundary(web, "detona-web (Web UI & Management API)") {
+  Component(tls_srv, "server::TlsListener", "Axum, Tokio, Rustls", "Bind restrito ao IP de `wg-mgmt` (vpn_only) ou wg-mgmt+MGMT; TLS 1.2+/1.3 com cert autoassinado ECDSA ou customizado.")
+  Component(spa, "assets::EmbeddedSpa", "rust-embed (React/TS/Tailwind)", "Frontend SPA embarcado no binário Rust (Dashboard, Policies, NAT, VPN Peers, Sessions, Safe Apply Modal).")
+  Component(auth_mw, "auth::SessionAndCsrfMiddleware", "Cookies HttpOnly/Secure/SameSite=Strict", "Valida sessão ativa, idle/max timeout, headers CSP/DENY e token CSRF em rotas mutáveis.")
+  Component(auth_svc, "auth::Authenticator", "Argon2id, TOTP (RFC 6238)", "Login 2 passos: senha Argon2id -> challenge efêmero -> verificação TOTP anti-replay ou recovery code único + lockout anti-bruteforce.")
+  Component(api_routes, "api::RestHandlers", "Axum Router (/api/v1/*)", "Endpoints para Zonas, Objetos, Políticas, NAT, Threat Feeds, DoS, QoS, Multi-WAN, Peers VPN e Config Revisions/Confirm.")
+  Component(ws_hub, "ws::TelemetryHub", "Axum WebSocket", "Faz streaming de métricas em tempo real, Live Traffic e status Multi-WAN para o Dashboard.")
+}
+
+ContainerDb(auth_db, "Auth & TLS Store", "Filesystem (/var/lib/detona/auth.db, certs/)", "Admin Argon2id hash, segredo TOTP cifrado, recovery codes e par TLS (0600)")
+System_Ext(daemon, "detona-daemon", "ConfigManager, PolicyCompiler, detona-vpn, detona-obs")
+Person(admin, "Admin (via WireGuard)", "Navegador acessando https://10.250.0.1:<port>")
+
+Rel(admin, tls_srv, "HTTPS / WSS (somente sobre wg-mgmt)", "TLS 1.3")
+Rel(tls_srv, spa, "GET /* (assets estáticos)", "In-memory")
+Rel(tls_srv, auth_svc, "POST /api/v1/auth/login & /mfa/verify", "JSON")
+Rel(tls_srv, auth_mw, "rotas protegidas /api/v1/* e /ws", "Middleware")
+Rel(auth_mw, api_routes, "requisição autenticada + CSRF ok", "In-process")
+Rel(auth_mw, ws_hub, "upgrade WebSocket autenticado", "WSS")
+Rel(auth_svc, auth_db, "verifica Argon2id/TOTP e grava lockout", "File I/O (0600)")
+Rel(api_routes, daemon, "validate/diff/apply/confirm/rollback, peer add/revoke, kill session", "Unix Socket / IPC")
+Rel(daemon, ws_hub, "stream de eventos e métricas", "Broadcast Channel")
+
+note right of auth_svc
+  Invariante:
+  Senha válida SEM MFA jamais libera
+  acesso a rotas administrativas.
+  TOTP possui proteção anti-replay.
+end note
+@enduml

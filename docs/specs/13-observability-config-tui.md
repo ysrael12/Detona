@@ -31,8 +31,10 @@ Garantir operação segura, auditável e transparente de um firewall de borda em
   3. Se o operador conseguir manter acesso e executar `detona confirm`, a revisão é consolidada;
   4. Caso contrário (ex.: errou a regra SSH e perdeu acesso remoto), o daemon executa `backend.rollback()` automaticamente ao fim dos `60s` e restaura o acesso!
 
-### 2.3 TUI Dashboard Unificada (`ratatui`)
-Evolução direta do `InterfaceSelector` atual para um painel de operação de borda com 6 abas (navegáveis por `1..6` ou `Tab`):
+### 2.3 TUI Dashboard Unificada (`ratatui`) & Console Setup Wizard
+Evolução direta do `InterfaceSelector` atual para dois modos operacionais em terminal:
+- **Bootstrap & Recuperação (`detona setup`):** wizard interativo de 5 etapas que configura interfaces/zonas, **porta da Web UI**, **conta admin (Argon2id)**, **MFA TOTP (QR Code + verificação)** e **VPN WireGuard `wg-mgmt` (QR Code / `.conf`)** — detalhado na [Spec 16](./16-web-ui-auth-mfa-and-tui-wizard.md).
+- **Dashboard Operacional (`detona tui`):** painel de borda com 6 abas (navegáveis por `1..6` ou `Tab`):
 
 | Aba | Conteúdo | Atalhos |
 | :--- | :--- | :--- |

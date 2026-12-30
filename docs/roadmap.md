@@ -30,15 +30,17 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 
 ---
 
-## Fase 2 — Enforcement Real de Borda (`nftables` + NAT + Safe Apply)
-*Objetivo: transformar o Detona em um gateway funcional bloqueando e traduzindo tráfego real no kernel Linux.*
+## Fase 2 — Enforcement Real de Borda (`nftables` + NAT + WireGuard Management + TUI Setup)
+*Objetivo: transformar o Detona em um gateway funcional com bloqueio real, NAT, acesso administrativo via VPN WireGuard e setup guiado na TUI.*
 
 - [ ] **Módulo 06 ([Enforcement Backends](./specs/06-enforcement-backends.md)):** trait `EnforcementBackend`, implementação de `DryRunBackend` e `NftablesBackend` (tabela isolada `inet detona`, commits atômicos, named sets $O(1)$ e `NFLOG`).
 - [ ] **Módulo 07 ([NAT & Port Forwarding](./specs/07-nat-and-port-forwarding.md)):** Masquerade/SNAT (`LAN -> WAN`), DNAT/VIP (`WAN -> DMZ`), 1:1 NAT, Hairpin NAT e regra de filtro associada.
+- [ ] **Módulo 15 ([VPN WireGuard Management](./specs/15-vpn-wireguard-and-remote-access.md)):** trait `VpnProvider`, criação nativa do túnel `wg-mgmt` (zona `VPN_MGMT`), geração X25519 e provisionamento de peers com QR Code / `.conf`.
+- [ ] **Módulo 16 ([TUI Setup Wizard & Auth/MFA Base](./specs/16-web-ui-auth-mfa-and-tui-wizard.md)):** `detona setup` em `ratatui` configurando porta da Web UI, conta Admin (Argon2id), MFA TOTP (QR Code + verificação obrigatória) e WireGuard inicial + API base Axum/TLS com bind `vpn_only`.
 - [ ] **Anti-Lockout & Safe Rollback ([Módulo 13](./specs/13-observability-config-tui.md)):** versionamento de configuração + *dead-man's switch* (`detona apply --confirm-timeout 60` com revert automático).
-- [ ] **Testes de integração em Linux Network Namespaces (`netns`):** topologia automatizada `client_lan <-> detona_gw <-> server_wan` validando bloqueio real, stateful return e NAT!
+- [ ] **Testes de integração em Linux Network Namespaces (`netns`):** topologia automatizada `client_lan <-> detona_gw <-> server_wan` validando bloqueio real, stateful return, NAT e acesso Web UI exclusivo via `wg-mgmt`.
 
-**Entregável da Fase 2:** firewall de borda operacional em produção/lab com NAT, zonas e rollback seguro.
+**Entregável da Fase 2:** firewall de borda operacional com NAT, zonas, rollback seguro, túnel WireGuard administrativo e login Web com MFA configurado pelo TUI.
 
 ---
 
@@ -51,6 +53,7 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 - [ ] **Módulo 11 ([Traffic Shaping & QoS](./specs/11-traffic-shaping-qos.md)):** controle de banda na borda via Linux `tc` (HTB + FQ_CoDel/CAKE) com prioridade para VoIP/SSH e limiters por cliente.
 - [ ] **Módulo 12 ([Multi-WAN & SD-WAN](./specs/12-routing-multiwan-sdwan.md)):** health probes (latência/perda/jitter), failover automático de gateway e Policy-Based Routing (PBR).
 - [ ] **Módulo 13 ([TUI Dashboard & Observability](./specs/13-observability-config-tui.md)):** evolução da TUI `ratatui` para painel completo (Overview, Live Traffic, Policies, Sessions, Multi-WAN, Packet Capture) + Syslog RFC 5424 e métricas Prometheus.
+- [ ] **Módulo 16 ([Web UI Completa](./specs/16-web-ui-auth-mfa-and-tui-wizard.md)):** SPA embarcada no binário (`rust-embed`) com Dashboard em tempo real (WebSocket), editor visual de Políticas/Objetos/NAT, gestão de Peers WireGuard (QR/revogação) e Safe Apply com countdown.
 
 ---
 
@@ -58,6 +61,6 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 *Objetivo: escalar para cenários de altíssimo throughput e alta disponibilidade.*
 
 - [ ] **Backend eBPF/XDP (`aya`):** drop de Threat Feeds e SYN/UDP floods no driver da NIC em line-rate.
-- [ ] **VPN Site-to-Site / Remote Access:** orquestração nativa de túneis WireGuard tratados como interfaces/zonas de primeira classe.
+- [ ] **OpenVPN (`VpnProvider::OpenVpn`):** suporte a túneis OpenVPN (TCP/443 e UDP/1194) com PKI gerenciada para redes restritivas, reutilizando a zona `VPN_MGMT`/`VPN_REMOTE`.
 - [ ] **Alta Disponibilidade (HA):** integração VRRP (Active/Passive) + replicação de sessões Conntrack (`conntrackd` ou protocolo próprio).
-- [ ] **API REST / Web UI:** daemon gerenciável remotamente com RBAC e auditoria.
+- [ ] **Multi-usuário / RBAC na Web UI:** perfis *Admin*, *SecOps Read-Only* e *Auditor* com auditoria completa.

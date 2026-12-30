@@ -4,31 +4,34 @@
 LAYOUT_WITH_LEGEND()
 title Detona Edge Firewall — System Context (C4 Level 1)
 
-Person(netadmin, "Administrador de Rede / SecOps", "Configura zonas, políticas, NAT, QoS e monitora tráfego via CLI/TUI na zona MGMT")
+Person(netadmin, "Administrador de Rede / SecOps", "Faz bootstrap inicial via TUI (porta UI, admin, MFA, WireGuard) e opera o firewall via Web UI sobre túnel VPN")
 Person(lan_users, "Usuários & Estações (LAN)", "Acessam internet, serviços na DMZ e aplicações corporativas")
 
-System(detona, "Detona Edge Firewall", "Firewall de borda em Rust para Linux: roteamento multi-zona (WAN/LAN/DMZ/MGMT), stateful inspection, NAT, DoS, DPI L7, QoS e Multi-WAN failover")
+System(detona, "Detona Edge Firewall", "Firewall de borda em Rust para Linux: roteamento multi-zona (WAN/LAN/DMZ/VPN_MGMT), stateful inspection, NAT, DoS, DPI L7, QoS, Multi-WAN, VPN WireGuard e Web UI com MFA")
 
-System_Ext(wan_isp1, "WAN 1 (ISP Primário)", "Link de internet principal e roteamento externo")
+System_Ext(wan_isp1, "WAN 1 (ISP Primário)", "Link de internet principal, entrada de VPN WireGuard (UDP/51820) e VIPs")
 System_Ext(wan_isp2, "WAN 2 (ISP Backup)", "Link secundário para failover / load-balance SD-WAN")
 System_Ext(dmz_services, "Serviços Publicados (DMZ)", "Reverse proxies, APIs e servidores web acessíveis via DNAT/VIP")
 System_Ext(threat_feeds, "Provedores de Threat Feeds & GeoIP", "Spamhaus DROP, FireHOL, listas DNSBL e bases MaxMind/DB-IP")
 System_Ext(siem, "SIEM / Observabilidade Externa", "Wazuh, Graylog ou Prometheus consumindo logs e métricas")
 System_Ext(dns_upstream, "Resolvedores DNS Upstream", "Resolução de objetos FQDN e alvos de SLA probes")
 
-Rel(netadmin, detona, "Gerencia políticas, aplica revisões e monitora", "SSH / CLI / TUI (Zona MGMT)")
+Rel(netadmin, detona, "Setup inicial e recuperação (porta UI, admin, MFA, WG)", "TUI Console / SSH (Local/MGMT)")
+Rel(netadmin, detona, "Gerenciamento diário via Web UI (acesso padrão restrito à VPN)", "WireGuard VPN -> HTTPS + MFA TOTP")
 Rel(lan_users, detona, "Envia tráfego de saída e acesso à DMZ", "Ethernet / 802.1Q / IPv4-IPv6")
 Rel(detona, wan_isp1, "Encaminha tráfego NAT/PBR e executa SLA probes", "IP / ICMP / TCP")
 Rel(detona, wan_isp2, "Encaminha tráfego failover/balanceado e SLA probes", "IP / ICMP / TCP")
-Rel(wan_isp1, detona, "Tráfego de entrada para serviços publicados (VIP)", "TCP / UDP")
+Rel(wan_isp1, detona, "Tráfego de entrada (VIPs + túnel WireGuard UDP)", "TCP / UDP")
 Rel(detona, dmz_services, "Entrega tráfego filtrado e traduzido (DNAT)", "IP / TCP / UDP")
 Rel(detona, threat_feeds, "Baixa blocklists IP/CIDR/Domínio periodicamente", "HTTPS")
 Rel(detona, dns_upstream, "Resolve objetos FQDN e testa conectividade", "DNS / ICMP / TCP")
-Rel(detona, siem, "Exporta eventos de tráfego, alertas DoS/DPI e métricas", "Syslog RFC 5424 / HTTP /metrics")
+Rel(detona, siem, "Exporta eventos de tráfego, alertas DoS/DPI/Auth e métricas", "Syslog RFC 5424 / HTTP /metrics")
 
 note right of detona
-  Substitui e unifica o protótipo atual:
-  - detona (TUI + tcpdump wrapper)
-  - filters (pcap dry-run + engine stateless)
+  Zero Trust Management:
+  Web UI não fica exposta na WAN.
+  Acesso padrão via WireGuard (`wg-mgmt`)
+  + Login Argon2id + MFA TOTP obrigatório.
+  (OpenVPN planejado via VpnProvider na Fase 4)
 end note
 @enduml

@@ -1,0 +1,48 @@
+@startuml detona-web-dynamic-tui-bootstrap-and-vpn-login
+title Fluxo Dinâmico — Bootstrap pelo TUI Wizard + Acesso à Web UI via WireGuard & MFA
+
+actor "Admin (Console Local / SSH)" as admin
+participant "tui::SetupWizard\n(detona-cli / ratatui)" as tui
+participant "auth::Authenticator\n(Argon2id + TOTP)" as auth
+participant "vpn::WireGuardProvider\n(detona-vpn)" as vpn
+participant "detona-daemon\n(Nftables + Config)" as daemon
+participant "detona-web\n(Axum TLS :8443)" as web
+
+== Fase 1: Bootstrap Inicial pelo TUI ==
+admin -> tui: detona setup
+tui -> admin: [1/5] Selecionar interfaces (WAN / LAN / DMZ)
+admin --> tui: eth0=WAN, eth1=LAN, eth2=DMZ
+
+tui -> admin: [2/5] Configurar porta da Web UI (padrão 8443) e bind (vpn_only)
+admin --> tui: port=8443, bind=vpn_only
+
+tui -> admin: [3/5] Criar conta Admin (username + senha forte >=12 chars)
+admin --> tui: user + password
+tui -> auth: hash Argon2id + gera cert TLS autoassinado ECDSA
+
+tui -> auth: [4/5] gera segredo TOTP (160-bit) + 8 recovery codes
+tui -> admin: exibe QR Code TOTP + Recovery Codes no terminal
+admin -> tui: digita código TOTP de 6 dígitos (verificação obrigatória)
+tui -> auth: valida TOTP (RFC 6238) -> OK!
+
+tui -> vpn: [5/5] gera chaves X25519 (servidor wg-mgmt + 1o peer admin)
+vpn --> tui: ClientProfileBundle (.conf + QR Code WireGuard)
+tui -> admin: exibe QR Code WireGuard (chave privada do cliente NUNCA salva no servidor)
+
+tui -> daemon: grava detona.toml + aplica wg-mgmt + regras nftables (WAN->UDP/51820, VPN_MGMT->TCP/8443)
+daemon -> web: inicia listener TLS em 10.250.0.1:8443 (vpn_only)
+
+== Fase 2: Acesso Diário à Web UI via VPN ==
+admin -> vpn: Conecta cliente WireGuard (UDP/51820 na WAN)
+vpn --> admin: Túnel estabelecido (IP 10.250.0.2 <-> 10.250.0.1)
+
+admin -> web: POST https://10.250.0.1:8443/api/v1/auth/login (user + senha)
+web -> auth: verifica Argon2id
+auth --> web: OK -> emite mfa_challenge_token (TTL 120s)
+web --> admin: 200 OK (mfa_required: true)
+
+admin -> web: POST /api/v1/auth/mfa/verify (challenge + código TOTP 6 dígitos)
+web -> auth: valida TOTP + anti-replay
+auth --> web: OK -> cria sessão
+web --> admin: Set-Cookie (HttpOnly; Secure; SameSite=Strict) -> Acesso ao Dashboard!
+@enduml
