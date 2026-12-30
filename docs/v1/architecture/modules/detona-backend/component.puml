@@ -1,0 +1,39 @@
+@startuml detona-backend-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-backend — Components (C4 Level 3)
+
+Container_Boundary(backend, "detona-backend (Enforcement Abstraction)") {
+  Component(trait_be, "EnforcementBackend Trait", "Rust Trait", "Contrato unificado: dry_run_check, apply, rollback, read_counters, sync_dynamic_set, teardown.")
+  Component(dry_run, "DryRunBackend", "pcap (libpcap / AF_PACKET)", "Observação passiva em interface live ou replay offline de .pcap. Evolução de filters/src/capture.rs.")
+  Component(nft_be, "NftablesBackend", "nftnl / mnl (Netlink) ou nft -j", "Gera e aplica atomicamente `table inet detona` (prerouting_raw, prerouting_nat, input, forward, output, postrouting_nat, named sets O(1)).")
+  Component(nfq_be, "NfqueueBackend", "nfq (Netfilter Queue)", "Pool de workers que lê pacotes de `queue num 0..N bypass`, consulta detona-dpi e devolve NF_ACCEPT/NF_DROP + ct mark.")
+  Component(nflog_rx, "NflogListener", "Netlink NFLOG (group 10)", "Recebe eventos de log emitidos pelo nftables sem poluir dmesg.")
+  Component(xdp_be, "XdpBackend [Fase 4 - Futuro]", "aya (eBPF/XDP)", "Offload futuro de blocklists e SYN/UDP flood para o driver da NIC.")
+}
+
+System_Ext(core, "detona-core", "PolicyEngine + Dissector + CompiledFirewallConfig")
+System_Ext(dpi, "detona-dpi", "Parsers L7 (DNS, TLS SNI/JA3, HTTP)")
+System_Ext(kernel, "Linux Kernel Netfilter", "nftables, nf_conntrack, NFQUEUE, NFLOG")
+System_Ext(obs, "detona-obs", "Event Pipeline & Metrics")
+
+Rel(trait_be, dry_run, "implementa", "Rust")
+Rel(trait_be, nft_be, "implementa", "Rust")
+Rel(trait_be, nfq_be, "orquestra", "Rust")
+Rel(trait_be, xdp_be, "implementará (futuro)", "Rust")
+
+Rel(dry_run, core, "decide(&PacketMeta)", "In-process")
+Rel(nft_be, kernel, "transação atômica `table inet detona`", "Netlink / JSON")
+Rel(kernel, nfq_be, "pacotes L7 selecionados", "NFQUEUE (bypass)")
+Rel(nfq_be, dpi, "inspect(PacketMeta)", "In-process")
+Rel(nfq_be, kernel, "NF_ACCEPT / NF_DROP + ct mark", "NFQUEUE")
+Rel(kernel, nflog_rx, "stream de logs de regras", "NFLOG group 10")
+Rel(nflog_rx, obs, "SecurityEvent::Traffic", "Bounded Channel")
+
+note right of nft_be
+  Invariante:
+  Nunca executa `flush ruleset`.
+  Opera isolado em `table inet detona`.
+end note
+@enduml

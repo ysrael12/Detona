@@ -1,0 +1,38 @@
+@startuml detona-dpi-dynamic-l7-inspection-offload
+title Fluxo Dinâmico — Inspeção TLS SNI via NFQUEUE + Kernel Offload (ct mark)
+
+actor "Cliente LAN" as client
+participant "Linux Kernel\n(nftables forward)" as nft
+participant "NfqueueBackend\n(detona-backend)" as nfq
+participant "dpi::Inspector\n(detona-dpi)" as dpi
+participant "DomainSuffixTrie" as trie
+participant "detona-obs" as obs
+
+client -> nft: TCP SYN -> 443 (novo fluxo)
+nft -> nft: Policy match (inspect_profile="corp_web_filter"), ct mark != CLASSIFIED
+nft --> client: Handshake TCP concluído (sem payload L7 ainda)
+
+client -> nft: Pacote TLS ClientHello (SNI="github.com" ou "ads.blocked.com")
+nft -> nfq: envia pacote via NFQUEUE (queue num 0 bypass)
+nfq -> dpi: inspect(PacketMeta, payload)
+dpi -> dpi: TlsClientHelloParser -> extrai SNI, ALPN, JA3
+dpi -> trie: is_blocked(sni)
+
+alt Domínio ou JA3 bloqueado
+  trie --> dpi: Match("*.blocked.com")
+  dpi --> nfq: DpiVerdict::Block(reason)
+  nfq -> nft: NF_DROP + ct mark = BLOCKED
+  nfq -> obs: SecurityEvent::Traffic(action=DROP, l7="TLS:ads.blocked.com")
+else Domínio permitido
+  trie --> dpi: NotBlocked
+  dpi --> nfq: DpiVerdict::AllowAndOffload(l7="TLS:github.com")
+  nfq -> nft: NF_ACCEPT + ct mark = CLASSIFIED (0x100)
+  nfq -> obs: SecurityEvent::Traffic(action=ACCEPT, l7="TLS:github.com")
+
+  note over client, nft
+    Todos os pacotes seguintes deste fluxo (ex.: 500 MB)
+    têm `ct mark == 0x100` e seguem 100% no kernel
+    sem passar pelo NFQUEUE / userspace!
+  end note
+end
+@enduml

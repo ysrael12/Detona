@@ -1,0 +1,32 @@
+@startuml detona-obs-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-obs & detona-cli — Components (C4 Level 3)
+
+Container_Boundary(obs_cli, "detona-obs & detona-cli (Management & Observability)") {
+  Component(cli, "cli::CommandRouter", "clap", "Subcomandos: validate, diff, apply, confirm, rollback, observe, replay, dos unban, tui. Substitui src/main.rs e src/filters/src/main.rs.")
+  Component(tui, "tui::DashboardApp", "ratatui, crossterm", "Painel em 6 abas: Overview, Live Traffic, Policies, Sessions, Security e Packet Capture. Evolução de src/interface_selector.rs (substitui tcp_sniffer.rs).")
+  Component(cfg_mgr, "config::RevisionManager", "toml, serde, sha2", "Valida detona.toml, gera diffs, versiona revisões e executa timer Dead-Man's Switch.")
+  Component(evt_bus, "events::EventPipeline", "Bounded Channel (drop-oldest)", "Recebe SecurityEvents sem bloquear o dataplane e distribui para sinks e ring-buffer da TUI.")
+  Component(jsonl_sink, "sinks::JsonlRotatingSink", "serde_json", "Persistência local rotacionada em /var/log/detona/events.jsonl.")
+  Component(syslog_sink, "sinks::SyslogSink", "RFC 5424 (UDP/TCP/TLS)", "Encaminhamento de eventos para SIEM externo.")
+  Component(prom_exp, "metrics::PrometheusExporter", "HTTP (/metrics)", "Expõe contadores por regra/zona, sessões conntrack e RTT dos gateways (escuta apenas na MGMT).")
+}
+
+ContainerDb(revisions_db, "Revisions & Config", "Filesystem (/etc/detona/, /var/lib/detona/revisions/)", "TOML ativo e histórico imutável")
+ContainerDb(events_file, "Log JSONL", "Filesystem (/var/log/detona/events.jsonl)", "Eventos estruturados")
+System_Ext(siem, "SIEM / Prometheus", "Syslog & Scrape HTTP")
+System_Ext(daemon_ipc, "detona-daemon", "Unix Socket JSON-RPC")
+
+Rel(cli, cfg_mgr, "validate / diff / apply / rollback", "In-process / IPC")
+Rel(tui, daemon_ipc, "assina live traffic, lê sessions/counters, kill session", "Unix Socket")
+Rel(cfg_mgr, revisions_db, "salva e restaura snapshots", "File I/O")
+Rel(daemon_ipc, evt_bus, "publica SecurityEvent", "Bounded Channel")
+Rel(evt_bus, jsonl_sink, "grava", "Async")
+Rel(evt_bus, syslog_sink, "envia", "Async")
+Rel(evt_bus, tui, "ring-buffer ao vivo", "Stream")
+Rel(jsonl_sink, events_file, "append + rotação", "File I/O")
+Rel(syslog_sink, siem, "RFC 5424", "UDP/TCP/TLS")
+Rel(siem, prom_exp, "GET /metrics", "HTTP (Zona MGMT)")
+@enduml

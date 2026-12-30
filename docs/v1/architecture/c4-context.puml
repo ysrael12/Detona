@@ -1,0 +1,34 @@
+@startuml detona-c4-context
+!include <C4/C4_Context>
+
+LAYOUT_WITH_LEGEND()
+title Detona Edge Firewall — System Context (C4 Level 1)
+
+Person(netadmin, "Administrador de Rede / SecOps", "Configura zonas, políticas, NAT, QoS e monitora tráfego via CLI/TUI na zona MGMT")
+Person(lan_users, "Usuários & Estações (LAN)", "Acessam internet, serviços na DMZ e aplicações corporativas")
+
+System(detona, "Detona Edge Firewall", "Firewall de borda em Rust para Linux: roteamento multi-zona (WAN/LAN/DMZ/MGMT), stateful inspection, NAT, DoS, DPI L7, QoS e Multi-WAN failover")
+
+System_Ext(wan_isp1, "WAN 1 (ISP Primário)", "Link de internet principal e roteamento externo")
+System_Ext(wan_isp2, "WAN 2 (ISP Backup)", "Link secundário para failover / load-balance SD-WAN")
+System_Ext(dmz_services, "Serviços Publicados (DMZ)", "Reverse proxies, APIs e servidores web acessíveis via DNAT/VIP")
+System_Ext(threat_feeds, "Provedores de Threat Feeds & GeoIP", "Spamhaus DROP, FireHOL, listas DNSBL e bases MaxMind/DB-IP")
+System_Ext(siem, "SIEM / Observabilidade Externa", "Wazuh, Graylog ou Prometheus consumindo logs e métricas")
+System_Ext(dns_upstream, "Resolvedores DNS Upstream", "Resolução de objetos FQDN e alvos de SLA probes")
+
+Rel(netadmin, detona, "Gerencia políticas, aplica revisões e monitora", "SSH / CLI / TUI (Zona MGMT)")
+Rel(lan_users, detona, "Envia tráfego de saída e acesso à DMZ", "Ethernet / 802.1Q / IPv4-IPv6")
+Rel(detona, wan_isp1, "Encaminha tráfego NAT/PBR e executa SLA probes", "IP / ICMP / TCP")
+Rel(detona, wan_isp2, "Encaminha tráfego failover/balanceado e SLA probes", "IP / ICMP / TCP")
+Rel(wan_isp1, detona, "Tráfego de entrada para serviços publicados (VIP)", "TCP / UDP")
+Rel(detona, dmz_services, "Entrega tráfego filtrado e traduzido (DNAT)", "IP / TCP / UDP")
+Rel(detona, threat_feeds, "Baixa blocklists IP/CIDR/Domínio periodicamente", "HTTPS")
+Rel(detona, dns_upstream, "Resolve objetos FQDN e testa conectividade", "DNS / ICMP / TCP")
+Rel(detona, siem, "Exporta eventos de tráfego, alertas DoS/DPI e métricas", "Syslog RFC 5424 / HTTP /metrics")
+
+note right of detona
+  Substitui e unifica o protótipo atual:
+  - detona (TUI + tcpdump wrapper)
+  - filters (pcap dry-run + engine stateless)
+end note
+@enduml

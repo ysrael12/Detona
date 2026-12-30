@@ -1,0 +1,55 @@
+@startuml detona-c4-container
+!include <C4/C4_Container>
+
+LAYOUT_WITH_LEGEND()
+title Detona Edge Firewall — Container Diagram (C4 Level 2)
+
+Person(netadmin, "Administrador de Rede", "Opera o firewall via terminal/SSH")
+
+System_Boundary(detona_sys, "Detona Edge Firewall (Host Linux Gateway)") {
+
+  Container(cli_tui, "detona-cli (CLI & TUI Dashboard)", "Rust, clap, ratatui, crossterm", "CLI declarativa (validate/diff/apply/confirm/rollback/replay) e Dashboard TUI multi-aba. Evolução de src/main.rs e src/interface_selector.rs.")
+
+  Container(daemon, "detona-daemon (Control Plane & L7 Engine)", "Rust (detona-core, detona-net, detona-backend, detona-intel, detona-dpi, detona-obs)", "Compila políticas/NAT, gerencia revisões com dead-man's switch, roda workers NFQUEUE (DPI/IPS), probes Multi-WAN, sync de Threat Feeds e coleta NFLOG/métricas.")
+
+  Container(kernel_dp, "Linux Kernel Data Plane", "nftables (table inet detona), nf_conntrack, tc (HTB/CAKE), Routing Tables + ip rules", "Fast-path de pacotes em linha: filtragem L3/L4 stateful, NAT (SNAT/DNAT/Masquerade), meters DoS, sets O(1), QoS e Policy-Based Routing.")
+
+  Container(pcap_obs, "Capture & Dry-Run Engine", "Rust (libpcap / AF_PACKET, etherparse)", "Observação passiva ao vivo, replay determinístico de arquivos .pcap e captura diagnóstica sob demanda. Evolução de src/filters/src/capture.rs (substitui tcp_sniffer.rs).")
+
+  ContainerDb(cfg_store, "Config & Revisions Store", "Filesystem (/etc/detona/, /var/lib/detona/revisions/)", "Armazena detona.toml ativo, snapshots versionados para rollback e cache de Threat Feeds/GeoIP (.mmdb).")
+
+  ContainerDb(log_store, "Local Event Log", "JSONL com rotação (/var/log/detona/events.jsonl)", "Auditoria local de tráfego, alertas DoS/DPI, transições de gateway e revisões de config.")
+}
+
+System_Ext(nics, "Interfaces de Rede (WAN / LAN / DMZ / MGMT)", "NICs físicas, VLANs 802.1Q, bridges e WireGuard")
+System_Ext(threat_feeds, "Threat Feeds & GeoIP", "Listas HTTPS externas")
+System_Ext(siem, "SIEM / Prometheus", "Syslog RFC 5424 & scrape /metrics")
+
+Rel(netadmin, cli_tui, "Executa comandos e monitora", "TTY / SSH")
+Rel(cli_tui, daemon, "Comandos de controle, status, kill session, stream ao vivo", "Unix Domain Socket (JSON-RPC)")
+Rel(cli_tui, cfg_store, "Lê/valida detona.toml e exibe diffs", "File I/O")
+Rel(cli_tui, pcap_obs, "Executa replay offline .pcap e captura diagnóstica", "In-process / libpcap")
+
+Rel(daemon, cfg_store, "Carrega config, grava revisões e cache de feeds", "File I/O")
+Rel(daemon, log_store, "Grava eventos estruturados assíncronos", "Bounded Channel -> File I/O")
+Rel(daemon, kernel_dp, "Aplica ruleset/sets atômicos, rotas PBR, qdiscs tc e lê conntrack/NFLOG", "Netlink (nftnl, rtnetlink, nfnetlink, NFLOG)")
+Rel(kernel_dp, daemon, "Envia primeiros pacotes de fluxos L7 e recebe veredito + ct mark", "NFQUEUE (queue bypass)")
+Rel(kernel_dp, nics, "Recebe, filtra, traduz (NAT), molda (QoS) e encaminha pacotes", "Linux Network Stack")
+Rel(pcap_obs, nics, "Captura passiva (não bloqueia)", "AF_PACKET / BPF")
+
+Rel(daemon, threat_feeds, "Sincroniza blocklists e DNSBL", "HTTPS")
+Rel(daemon, siem, "Envia eventos e expõe telemetria", "Syslog / HTTP :9108 (MGMT)")
+
+note right of kernel_dp
+  Invariante:
+  Detona gerencia apenas
+  `table inet detona`.
+  Nunca executa flush global.
+end note
+
+note right of pcap_obs
+  AF_PACKET apenas observa;
+  enforcement real ocorre no
+  Kernel Data Plane + NFQUEUE.
+end note
+@enduml

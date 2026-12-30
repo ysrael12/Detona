@@ -1,0 +1,49 @@
+@startuml detona-core-dynamic-packet-evaluation
+title Fluxo Dinâmico — Avaliação de Pacote Stateful (detona-core)
+
+actor "NIC / Backend\n(NFQUEUE ou pcap)" as src
+participant "packet::Dissector" as dissector
+participant "engine::PolicyEngine" as engine
+participant "conntrack::SessionTable" as ct
+participant "CompiledPolicySet\n(ArcSwap)" as ruleset
+participant "detona-obs" as obs
+
+src -> dissector: parse(raw_bytes, linktype, in_iface, out_iface)
+dissector --> engine: PacketMeta (TCP flags, VLAN, src/dst IP, payload, anomaly)
+
+alt anomaly.is_some() && scrubbing.drop_anomalies
+  engine -> obs: emit(Decision::Drop, reason=PacketAnomaly)
+  engine --> src: Drop (XMAS / NULL / SYN+FIN / LAND)
+else pacote bem-formado
+  engine -> ruleset: load() [lock-free]
+  engine -> ruleset: check Anti-Lockout & Floating Rules (Threat Feeds)
+
+  alt match Floating Deny (ex.: Threat Feed)
+    engine -> obs: emit(Decision::Drop, rule_id, should_log)
+    engine --> src: Drop
+  else sem bloqueio global
+    engine -> ct: lookup_and_update(FlowKey, tcp_flags)
+
+    alt Established / Related (Fast Path)
+      ct --> engine: Established(session_id, rule_id, l7_classified)
+      engine --> src: Accept (herda regra da sessão)
+    else Invalid (ex.: TCP ACK órfão com strict_tcp=true)
+      ct --> engine: Invalid("non-SYN new TCP flow")
+      engine -> obs: emit(Decision::Drop, reason=ConntrackInvalid)
+      engine --> src: Drop
+    else New Flow (Slow Path)
+      engine -> ruleset: evaluate Zone-to-Zone (src_zone -> dst_zone, schedule, CIDR/ports)
+      ruleset --> engine: Decision (Accept/Drop/Reject, rule_id, log, inspect_profile)
+
+      opt Action::Accept
+        engine -> ct: insert(FlowKey, reply_key, rule_id)
+      end
+
+      opt decision.should_log
+        engine -> obs: emit(SecurityEvent::Traffic)
+      end
+      engine --> src: Decision
+    end
+  end
+end
+@enduml

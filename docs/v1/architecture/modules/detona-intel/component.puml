@@ -1,0 +1,39 @@
+@startuml detona-intel-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-intel — Components (C4 Level 3)
+
+Container_Boundary(intel, "detona-intel (Threat Intelligence, GeoIP & DoS)") {
+  Component(feed_sync, "feeds::FeedSyncWorker", "HTTPS client, ETag cache", "Baixa periodicamente Spamhaus/FireHOL/DNSBL com limites de tamanho e fallback para cache local.")
+  Component(cidr_agg, "feeds::CidrAggregator", "ipnet", "Normaliza, agrega prefixos contíguos e subtrai allowlist/MGMT/LAN antes de publicar no kernel.")
+  Component(geoip, "geoip::MmdbLoader", "maxminddb", "Extrai prefixos IPv4/IPv6 por código ISO-3166 a partir de bases .mmdb locais.")
+  Component(dos_comp, "dos::DosRuleCompiler", "Rust", "Traduz DosPolicy (SYN/UDP/ICMP flood, max_conns, synproxy) para meters e sets com timeout do nftables.")
+  Component(scan_det, "dos::PortScanDetector", "DashMap (sliding window)", "Analisa eventos de drop (NFLOG) detectando vertical port scans e horizontal sweeps; aciona auto-ban respeitando allowlist.")
+}
+
+System_Ext(ext_feeds, "Provedores de Threat Feeds", "HTTPS")
+ContainerDb(feed_cache, "Feed & MMDB Cache", "Filesystem (/var/lib/detona/feeds/)", "Último snapshot válido + GeoLite2.mmdb")
+System_Ext(backend, "detona-backend", "sync_dynamic_set() e NflogListener")
+System_Ext(dpi, "detona-dpi", "Recebe listas DNSBL")
+System_Ext(obs, "detona-obs", "Recebe DosAlert e status dos feeds")
+
+Rel(feed_sync, ext_feeds, "GET com If-None-Match / timeout", "HTTPS")
+Rel(feed_sync, feed_cache, "lê/grava cache validado", "File I/O")
+Rel(geoip, feed_cache, "lê base GeoIP", ".mmdb")
+Rel(feed_sync, cidr_agg, "lista bruta de IPs/CIDRs", "In-process")
+Rel(geoip, cidr_agg, "prefixos por país", "In-process")
+Rel(cidr_agg, backend, "sync_dynamic_set(@threat_v4/v6)", "Atomic Set Update")
+Rel(feed_sync, dpi, "atualiza DomainSuffixTrie", "DNSBL")
+Rel(dos_comp, backend, "emite meters DoS / synproxy", "IR")
+Rel(backend, scan_det, "eventos de pacotes bloqueados", "NFLOG")
+Rel(scan_det, backend, "insere atacante em @autobanned_v4/v6", "timeout TTL")
+Rel(scan_det, obs, "emite SecurityEvent::DosAlert", "Channel")
+
+note right of cidr_agg
+  Guardrail anti-lockout:
+  Sempre subtrai MGMT, LAN e allowlist
+  para impedir que um feed corrompido
+  (ex.: 0.0.0.0/0) derrube a rede.
+end note
+@enduml

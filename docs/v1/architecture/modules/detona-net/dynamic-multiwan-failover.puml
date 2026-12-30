@@ -1,0 +1,35 @@
+@startuml detona-net-dynamic-multiwan-failover
+title Fluxo Dinâmico — Multi-WAN SLA Probe & Failover Automático
+
+participant "routing::SlaProber\n(wan_fibra / eth0)" as prober
+participant "WAN 1 Target\n(1.1.1.1 via eth0)" as target
+participant "routing::MultiWanController" as pbr
+participant "NftablesBackend" as nft
+participant "Linux Kernel\n(Routing + Conntrack)" as kernel
+participant "detona-obs" as obs
+
+loop a cada interval_ms (2000ms)
+  prober -> target: ICMP/TCP Probe (SO_BINDTODEVICE=eth0)
+  target --x prober: Timeout (falha consecutiva 1..3)
+end
+
+prober -> prober: falhas >= down_threshold (3) => Status = Down
+prober -> pbr: on_gateway_status("wan_fibra", Down)
+pbr -> pbr: recalcula SdWanRules (promove tier 2: wan_backup_4g)
+pbr -> nft: atualiza regras PBR (fwmark 0x102 / ct mark)
+nft -> kernel: Commit atômico da chain PBR
+pbr -> kernel: ajusta rota default / limpa sessões órfãs da eth0 (opcional)
+pbr -> obs: emit(SecurityEvent::GatewayTransition: Up -> Down)
+
+... Tempo depois: link fibra retorna ...
+
+loop recovery_threshold (5 sucessos consecutivos - anti-flapping)
+  prober -> target: ICMP/TCP Probe (eth0)
+  target --> prober: Reply (RTT 12ms, loss 0%)
+end
+
+prober -> prober: sucessos >= 5 => Status = Up
+prober -> pbr: on_gateway_status("wan_fibra", Up)
+pbr -> nft: restaura prioridade tier 1 (wan_fibra) para novas sessões
+pbr -> obs: emit(SecurityEvent::GatewayTransition: Down -> Up)
+@enduml

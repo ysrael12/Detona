@@ -1,0 +1,35 @@
+@startuml detona-net-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-net — Components (C4 Level 3)
+
+Container_Boundary(net, "detona-net (Edge Networking, NAT, QoS & Multi-WAN)") {
+  Component(iface_mgr, "interfaces::ZoneManager", "rtnetlink, sysfs", "Descobre interfaces/VLANs/IPs via Netlink, agrupa em Security Zones exclusivas, monitora NetEvents e aplica sysctls (ip_forward, rp_filter). Substitui src/programs.rs.")
+  Component(nat_comp, "nat::NatCompiler", "Rust, ipnet", "Compila Masquerade, SNAT/IP Pool, PortForward (DNAT/VIP), 1:1 NAT e Hairpin NAT + auto_filter_rule para IR do backend.")
+  Component(qos_mgr, "qos::TrafficShaper", "rtnetlink (tc)", "Configura qdiscs HTB + FQ_CoDel / CAKE nas interfaces de borda e mapeia ShaperProfiles para meta mark / class_id.")
+  Component(sla_probe, "routing::SlaProber", "SO_BINDTODEVICE (ICMP/TCP/HTTP)", "Envia probes por interface WAN, calcula RTT/jitter/loss e mantém máquina de estados Up/Degraded/Down com histerese.")
+  Component(pbr_mgr, "routing::MultiWanController", "rtnetlink (routes & ip rules)", "Gerencia tabelas de roteamento por WAN (101, 102...), regras fwmark PBR, failover por tier e load-balance com session stickiness.")
+}
+
+System_Ext(kernel_net, "Linux Kernel Networking", "Netlink (rtnetlink), sysctl, tc qdiscs, Routing Tables")
+System_Ext(backend, "detona-backend", "Recebe IR de NAT, marks de QoS e marks PBR")
+System_Ext(obs, "detona-obs", "Recebe GatewayTransition e métricas RTT/loss")
+
+Rel(iface_mgr, kernel_net, "descobre links/IPs, assina eventos, seta sysctls", "rtnetlink / sysfs")
+Rel(iface_mgr, nat_comp, "informa interfaces/zonas e IPs dinâmicos", "NetEvent")
+Rel(nat_comp, backend, "emite NatRules compiladas", "IR")
+Rel(qos_mgr, kernel_net, "aplica HTB/FQ_CoDel/CAKE", "rtnetlink (tc)")
+Rel(sla_probe, kernel_net, "probes isolados por WAN", "SO_BINDTODEVICE")
+Rel(sla_probe, pbr_mgr, "notifica mudança de estado de gateway", "GatewayStatus")
+Rel(pbr_mgr, kernel_net, "atualiza rotas e ip rules fwmark", "rtnetlink")
+Rel(pbr_mgr, backend, "atualiza pesos/seleção PBR no nftables", "sync")
+Rel(sla_probe, obs, "emite GatewayTransition + métricas RTT/loss", "Channel")
+
+note right of iface_mgr
+  Invariante:
+  Cada interface pertence a no máximo
+  uma Security Zone.
+  Multi-WAN requer uRPF = Loose.
+end note
+@enduml

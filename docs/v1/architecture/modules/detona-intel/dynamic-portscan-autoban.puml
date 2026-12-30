@@ -1,0 +1,31 @@
+@startuml detona-intel-dynamic-portscan-autoban
+title Fluxo Dinâmico — Detecção de Port Scan & Auto-Ban no Kernel
+
+actor "Scanner Externo\n(WAN)" as attacker
+participant "Linux Kernel\n(nftables + NFLOG)" as kernel
+participant "NflogListener\n(detona-backend)" as nflog
+participant "dos::PortScanDetector\n(detona-intel)" as detector
+participant "NftablesBackend" as nft
+participant "detona-obs" as obs
+
+loop 20+ portas distintas em < 10s (ex.: 22, 23, 80, 445, 3389...)
+  attacker -> kernel: TCP SYN -> porta fechada na WAN
+  kernel -> kernel: Default Deny (Drop) + log group 10
+  kernel -> nflog: evento NFLOG (src_ip, dst_ip, dst_port, proto)
+  nflog -> detector: observe_drop(src_ip, dst_ip, dst_port)
+end
+
+detector -> detector: distinct_ports(src_ip, 10s) >= threshold (20)
+detector -> detector: verifica allowlist & zona MGMT
+
+alt src_ip está na allowlist / MGMT
+  detector -> obs: log warning (ignorado por allowlist)
+else atacante não autorizado
+  detector -> nft: add_to_set("@autobanned_v4", src_ip, timeout=900s)
+  nft -> kernel: adiciona elemento com timeout nativo no set
+  detector -> obs: emit(SecurityEvent::DosAlert: vertical_port_scan, 900s)
+
+  attacker -> kernel: Próximo pacote do mesmo src_ip
+  kernel -> kernel: prerouting_raw drop imediato O(1) (antes do conntrack!)
+end
+@enduml

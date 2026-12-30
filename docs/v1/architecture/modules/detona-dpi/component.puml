@@ -1,0 +1,35 @@
+@startuml detona-dpi-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-dpi — Components (C4 Level 3)
+
+Container_Boundary(dpi, "detona-dpi (Safe Rust L7 Inspection, sem MITM)") {
+  Component(coordinator, "dpi::Inspector", "Rust", "Coordena parsers L7 por protocolo/porta e avalia InspectProfile contra observações extraídas.")
+  Component(dns_p, "parsers::DnsParser", "RFC 1035 (safe Rust)", "Decodifica qname/qtype com limite contra loop de compressão; suporta resposta DNS Sinkhole.")
+  Component(tls_p, "parsers::TlsClientHelloParser", "RFC 5246/8446 (safe Rust)", "Extrai SNI, ALPN, versão TLS e calcula fingerprint JA3 sem decriptar tráfego.")
+  Component(http_p, "parsers::HttpParser", "Rust", "Extrai método, path, header Host e User-Agent nos primeiros 2 KB.")
+  Component(app_sig, "parsers::AppSignatureMatcher", "Rust", "Detecta padrões simples (BitTorrent handshake, SSH banner, DoH conhecido).")
+  Component(domain_trie, "matcher::DomainSuffixTrie", "Reversed-label Trie", "Matching O(len) de domínios e wildcards (*.ads.example.com) + feeds DNSBL (>200k domínios).")
+}
+
+System_Ext(nfq, "detona-backend (NfqueueBackend / DryRun)", "Envia PacketMeta com payload &'a [u8]")
+System_Ext(intel, "detona-intel", "Fornece listas DNSBL atualizadas")
+System_Ext(obs, "detona-obs", "Registra domínios acessados e bloqueios L7")
+
+Rel(nfq, coordinator, "inspect(flow_id, PacketMeta, InspectProfile)", "In-process")
+Rel(coordinator, dns_p, "UDP/53 ou TCP/53", "payload &[u8]")
+Rel(coordinator, tls_p, "TCP/443 ou ClientHello 0x16", "payload &[u8]")
+Rel(coordinator, http_p, "TCP HTTP plaintext", "payload &[u8]")
+Rel(coordinator, app_sig, "fallback assinaturas", "payload &[u8]")
+Rel(coordinator, domain_trie, "is_blocked(sni / qname / host)", "O(len)")
+Rel(intel, domain_trie, "atualiza DNSBL atomicamente", "ArcSwap")
+Rel(coordinator, obs, "emite observação L7 / alerta de bloqueio", "Channel")
+
+note right of coordinator
+  Invariante:
+  Zero `unsafe`, zero panic em payload
+  malformado. Após classificação, sinaliza
+  AllowAndOffload para marcar `ct mark`.
+end note
+@enduml

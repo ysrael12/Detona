@@ -1,0 +1,32 @@
+@startuml detona-core-component
+!include <C4/C4_Component>
+
+LAYOUT_WITH_LEGEND()
+title detona-core — Components (C4 Level 3)
+
+Container_Boundary(core, "detona-core (Pure Rust, sem I/O de kernel)") {
+  Component(dissector, "packet::Dissector", "etherparse, bitflags", "Extrai PacketMeta zero-copy (L2/VLAN, L3 IPv4/IPv6, L4 TCP flags/ICMP, payload &'a [u8]) e detecta anomalias (XMAS/NULL/SYN+FIN/LAND). Evolução de filters/src/package.rs.")
+  Component(objects, "objects::Registry", "ipnet, ip_network_table, chrono", "Gerencia AddressObject (CIDR/Range/FQDN/InterfaceNet/Group), ServiceObject e ScheduleObject com detecção de ciclos em grupos. Evolução de filters/src/utils_types.rs.")
+  Component(compiler, "compiler::PolicyCompiler", "Rust", "Valida IDs/referências, detecta regras sombreadas, expande aliases em Radix Trees e gera CompiledPolicySet imutável.")
+  Component(conntrack, "conntrack::SessionTable", "DashMap, Clock trait", "Tabela stateful concorrente (5-tuple original/reply, máquina de estados TCP/UDP/ICMP, timeouts e limite por src_ip).")
+  Component(engine, "engine::PolicyEngine", "ArcSwap<CompiledPolicySet>, AtomicU64", "Avalia Anti-Lockout -> Floating -> Conntrack -> Zone-to-Zone -> Default Deny. Retorna Decision (action, rule_id, should_log, inspect_profile). Evolução de filters/src/engine.rs e rules.rs.")
+}
+
+System_Ext(caller, "detona-backend / detona-cli", "Fornece buffers de pacotes (pcap / NFQUEUE) e dispara reloads")
+System_Ext(obs, "detona-obs", "Consome decisões e contadores atômicos")
+
+Rel(caller, dissector, "parse_ethernet / parse_ip / parse_cooked", "&[u8]")
+Rel(dissector, engine, "PacketMeta<'a>", "In-memory")
+Rel(engine, conntrack, "lookup / update_state / insert", "FlowKey")
+Rel(caller, compiler, "compile(FirewallConfig)", "Config TOML -> IR")
+Rel(compiler, objects, "resolve grupos, CIDRs e schedules", "DFS / Radix Tree")
+Rel(compiler, engine, "swap atômico de CompiledPolicySet", "ArcSwap::store")
+Rel(engine, obs, "emite Decision + RuleCounters", "In-memory / AtomicU64")
+
+note right of engine
+  Invariante:
+  `log: bool` é ortogonal a
+  `Action::{Accept, Drop, Reject}`.
+  Zero locks bloqueantes no hot-path.
+end note
+@enduml

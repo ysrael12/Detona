@@ -1,0 +1,45 @@
+@startuml detona-backend-dynamic-safe-apply-rollback
+title Fluxo Dinâmico — Safe Apply & Dead-Man's Switch Rollback
+
+actor "Admin (SSH / MGMT)" as admin
+participant "detona-cli" as cli
+participant "ConfigManager\n(detona-obs)" as cfg
+participant "PolicyCompiler\n(detona-core)" as compiler
+participant "NftablesBackend\n(detona-backend)" as nft
+participant "Linux Kernel\n(table inet detona)" as kernel
+
+admin -> cli: detona apply --confirm-timeout 60
+cli -> cfg: load_and_validate(/etc/detona/detona.toml)
+cfg -> compiler: compile(config)
+
+alt erro de validação (CIDR inválido, ciclo de grupo, porta invertida)
+  compiler --> cli: ValidationError (lista de erros)
+  cli --> admin: Aborta sem tocar no kernel (exit code != 0)
+else configuração válida
+  compiler --> cfg: CompiledFirewallConfig (snapshot N)
+  cfg -> nft: dry_run_check(snapshot N)
+  nft --> cfg: OK
+  cfg -> cfg: salva revisão N-1 (último bom) em /var/lib/detona/revisions/
+  cfg -> nft: apply(snapshot N)
+  nft -> kernel: Transação atômica (replace table inet detona)
+  kernel --> nft: Commit OK
+  cfg -> cfg: inicia timer Dead-Man's Switch (60s)
+  cli --> admin: "Aplicado! Execute `detona confirm` em até 60s."
+
+  alt Admin confirma dentro de 60s
+    admin -> cli: detona confirm
+    cli -> cfg: cancel_rollback_timer()
+    cfg -> cfg: consolida revisão N + registra ConfigAudit(confirm)
+    cli --> admin: "Revisão N confirmada."
+  else Timeout 60s expira (ex.: admin bloqueou próprio SSH!)
+    cfg -> nft: rollback() -> apply(snapshot N-1)
+    nft -> kernel: Transação atômica (restaura revisão N-1)
+    kernel --> nft: Commit OK
+    cfg -> cfg: registra ConfigAudit(auto_rollback)
+    note over admin, kernel
+      Acesso SSH restaurado automaticamente
+      sem intervenção física no gateway.
+    end note
+  end
+end
+@enduml
