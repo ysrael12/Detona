@@ -4,14 +4,14 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 
 ---
 
-## Fase 0 — Fundação, Workspace e Unificação (Prioridade Imediata)
+## Fase 0 — Fundação, Workspace e Unificação (Concluída)
 *Objetivo: limpar a base atual e unificar `detona` + `filters` sob um único workspace com configuração declarativa.*
 
-- [ ] **Cargo Workspace único:** mover `src/filters` para `crates/detona-core` (ou estruturar `crates/*`), remover path absoluto hardcoded no `Cargo.toml` raiz e eliminar `Cargo.lock`/`target` duplicados.
-- [ ] **Desacoplar `tcpdump` e `ip`:** conectar `detona-cli` ao motor `filters` diretamente; substituir `Command::new("ip")` por leitura nativa via Netlink/sysfs.
-- [ ] **CLI estruturada (`clap`):** subcomandos `detona validate`, `detona observe`, `detona replay --pcap`, `detona apply`, `detona rollback`, `detona tui`.
-- [ ] **Configuração declarativa (`detona.toml`):** parser com validação semântica (rejeitar `PortRange` com `start > end`, CIDRs inválidos, referências quebradas).
-- [ ] **Refatorar `Action` e `Decision`:** separar `log: bool` de `Action::{Accept, Drop, Reject(_)}`; fazer `Engine::decide()` retornar `Decision { action, matched_rule_id, should_log, reason }`.
+- [x] **Cargo Workspace único:** workspace unificado em `crates/detona-{core,net,capture,cli}`, sem path absoluto hardcoded nem `Cargo.lock`/`target` duplicados.
+- [x] **Desacoplar `tcpdump` e `ip`:** `detona-cli` usa `detona-capture` + `detona-core` diretamente; `detona-net` lê interfaces nativamente via `/sys/class/net` + `getifaddrs(3)`.
+- [x] **CLI estruturada (`clap`):** subcomandos `detona validate`, `detona interfaces`, `detona observe`, `detona replay --pcap`, `detona tui` com `--config` e `--json`.
+- [x] **Configuração declarativa (`detona.toml`):** parser com validação semântica (schema v1, IDs únicos, `PortRange` validado, CIDRs via `ipnet`, `deny_unknown_fields`, exit code `3`) + `configs/detona.example.toml`.
+- [x] **Refatorar `Action` e `Decision`:** `log: bool` separado de `Action::{Accept, Drop, Reject { mode }}`; `Engine::decide()` retorna `Decision { action, matched_rule_id, should_log, reason }`.
 
 **Entregável da Fase 0:** binário único `detona` rodando em modo dry-run/replay com regras carregadas de arquivo TOML e zero dependências de subprocessos (`tcpdump`/`ip`).
 

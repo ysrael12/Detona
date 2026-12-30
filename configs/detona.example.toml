@@ -1,0 +1,43 @@
+# Configuração declarativa de exemplo — Detona Firewall (Fase 0 / Schema v1)
+schema_version = 1
+
+[defaults]
+action = { type = "drop" }
+log_default_deny = true
+
+[[rules]]
+id = 10
+name = "Permitir SSH de gerência da LAN"
+enabled = true
+action = { type = "accept" }
+log = true
+protocol = "tcp"
+origin_ip = "192.168.10.0/24"
+destination_port = { start = 22, end = 22 }
+
+[[rules]]
+id = 20
+name = "Permitir HTTPS de saída"
+enabled = true
+action = { type = "accept" }
+log = false
+protocol = "tcp"
+destination_port = { start = 443, end = 443 }
+
+[[rules]]
+id = 30
+name = "Permitir DNS UDP"
+enabled = true
+action = { type = "accept" }
+log = false
+protocol = "udp"
+destination_port = { start = 53, end = 53 }
+
+[[rules]]
+id = 40
+name = "Rejeitar Telnet explicitamente com TCP RST"
+enabled = true
+action = { type = "reject", mode = "tcp_reset" }
+log = true
+protocol = "tcp"
+destination_port = { start = 23, end = 23 }

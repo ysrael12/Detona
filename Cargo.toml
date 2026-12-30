@@ -1,14 +1,49 @@
-[package]
-name = "detona"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+resolver = "2"
+members = [
+    "crates/detona-core",
+    "crates/detona-net",
+    "crates/detona-capture",
+    "crates/detona-cli",
+]
 
-[dependencies]
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/ysrael12/Detona"
+
+[workspace.dependencies]
+detona-core = { path = "crates/detona-core" }
+detona-net = { path = "crates/detona-net" }
+detona-capture = { path = "crates/detona-capture" }
+
+clap = { version = "4.5", features = ["derive"] }
 color-eyre = "0.6.5"
 crossterm = "0.29.0"
+etherparse = "0.21.1"
+ipnet = { version = "2.11", features = ["serde"] }
 libc = "0.2"
+pcap = "2.5"
 ratatui = "0.30.2"
-regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "0.8"
 
-[dependencies.filters]
-path = "/home/ysraeljs/Área de trabalho/projetos/Detona/src/filters"
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

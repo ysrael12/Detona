@@ -35,19 +35,20 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 
 ---
 
-## Estado Atual (`v0.1` Protótipo) vs. Roadmap
+## Estado Atual (`v0.2` — Fase 0 Concluída) vs. Roadmap
 
 ### O que já funciona hoje
-- **TUI de seleção de interface** em `ratatui` + `crossterm` ([src/interface_selector.rs](./src/interface_selector.rs)) com navegação vim (`j`/`k`/setas) e captura ao vivo ([src/tcp_sniffer.rs](./src/tcp_sniffer.rs)).
-- **Dissector L3/L4 em Rust** com `etherparse` ([src/filters/src/package.rs](./src/filters/src/package.rs)): parsing de frames Ethernet, IPv4/IPv6 raw e Linux Cooked `SLL`/`SLL2` (TCP, UDP, ICMP) com testes unitários usando pacotes reais.
-- **Motor de decisão stateless (`first-match-wins`)** com política `default-deny` ([src/filters/src/engine.rs](./src/filters/src/engine.rs), [src/filters/src/rules.rs](./src/filters/src/rules.rs)).
-- **Observação live e replay `.pcap`** em modo dry-run (`WOULD ACCEPT` / `WOULD BLOCK`) com suporte a filtro BPF via `DETONA_BPF` ([src/filters/src/capture.rs](./src/filters/src/capture.rs)).
+- **Cargo Workspace unificado** (`detona-core`, `detona-net`, `detona-capture`, `detona-cli`) com lints estritos no workspace e 27 testes unitários passando.
+- **Descoberta nativa de interfaces Linux** via `/sys/class/net` + `getifaddrs(3)` ([crates/detona-net/src/interfaces.rs](./crates/detona-net/src/interfaces.rs)) exibindo estado `UP/DOWN`, MTU, MAC e endereços IPv4/IPv6 (sem depender de `ip` ou `tcpdump`).
+- **Configuração declarativa TOML + Validador Semântico** ([configs/detona.example.toml](./configs/detona.example.toml), [crates/detona-core/src/config.rs](./crates/detona-core/src/config.rs)): `schema_version`, IDs únicos, `PortRange` validado, CIDRs (`ipnet`), `deny_unknown_fields` e exit code `3`.
+- **Motor de decisão com `Action` e `log: bool` ortogonais** ([crates/detona-core/src/engine.rs](./crates/detona-core/src/engine.rs)): `Accept`, `Drop`, `Reject { mode }` retornando `Decision { action, matched_rule_id, should_log, reason }`.
+- **CLI `clap` + TUI `ratatui` unificadas** ([crates/detona-cli/](./crates/detona-cli)): `validate`, `interfaces`, `observe` (live dry-run com BPF), `replay --pcap` (com `--json`) e `tui`.
 
 ### Roadmap de Evolução (Firewall de Borda)
 
 | Fase | Escopo Principal | Status |
 | :--- | :--- | :---: |
-| **Fase 0** | Cargo Workspace unificado, integração `detona` + `filters`, CLI (`clap`), config `detona.toml`, separação de `log: bool` da `Action` | Em planejamento |
+| **Fase 0** | Cargo Workspace unificado, integração `detona` + `filters`, CLI (`clap`), config `detona.toml`, descoberta nativa Linux, separação de `log: bool` da `Action` | Concluída |
 | **Fase 1** | Interfaces/VLANs via Netlink, Security Zones (`WAN`/`LAN`/`DMZ`/`MGMT`), CIDRs/Aliases/Schedules, TCP flags/scrubbing, Conntrack stateful, `ArcSwap` hot-reload | Especificado |
 | **Fase 2** | `NftablesBackend` atômico (`table inet detona`), NAT (Masquerade, SNAT, DNAT/VIP, 1:1, Hairpin), **VPN WireGuard `wg-mgmt`**, **TUI Setup Wizard (UI/Admin/MFA/WG)**, Safe Apply com rollback e testes em `netns` | Especificado |
 | **Fase 3** | Threat Feeds/GeoIP ($O(1)$ sets), DoS/Port Scan auto-ban, DPI L7 inline via `NFQUEUE` (DNSBL, TLS SNI/JA3, HTTP Host), QoS (`tc`), Multi-WAN/SD-WAN, **Web UI completa** e TUI Dashboard em 6 abas | Especificado |
@@ -55,31 +56,33 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 
 ---
 
-## Como Rodar (Protótipo Atual)
+## Como Rodar
 
 ### Pré-requisitos
 - Linux com toolchain Rust (`edition = "2024"`)
-- `libpcap-dev` (para a crate `filters`) e `tcpdump` / `ip` (para o protótipo `detona`)
-- Permissões de captura (`sudo` ou `CAP_NET_RAW` + `CAP_NET_ADMIN`) para captura em interface live
+- `libpcap-dev` (para `detona-capture`)
+- Permissões de captura (`sudo` ou `CAP_NET_RAW` + `CAP_NET_ADMIN`) apenas para `observe` / `tui` ao vivo
 
-### 1. Seletor de Interface TUI + Sniffer
+### Comandos Principais
 ```bash
-cargo run
-```
+# Validar configuração declarativa (exit code 3 em caso de erro)
+cargo run -- validate configs/detona.example.toml
 
-### 2. Motor de Filtros (Dry-Run Live ou Replay `.pcap`)
-```bash
-# Observar tráfego live em uma interface (opcionalmente filtrando com BPF)
-sudo DETONA_BPF="tcp port 443 or port 22" \
-  cargo run --manifest-path src/filters/Cargo.toml -- eth0
+# Listar interfaces Linux nativamente (suporta --json)
+cargo run -- interfaces
 
-# Testar regras offline contra um arquivo .pcap (sem precisar de root)
-cargo run --manifest-path src/filters/Cargo.toml -- --pcap captura.pcap
-```
+# Abrir TUI de seleção de interface e iniciar observação dry-run
+sudo cargo run -- --config configs/detona.example.toml tui
 
-### 3. Executar os Testes Unitários
-```bash
-cargo test --manifest-path src/filters/Cargo.toml
+# Observar interface diretamente com filtro BPF
+sudo cargo run -- --config configs/detona.example.toml observe eth0 --bpf "tcp port 443 or port 22"
+
+# Avaliar arquivo .pcap offline (sem precisar de root) com resumo JSON
+cargo run -- --config configs/detona.example.toml replay --pcap captura.pcap --json
+
+# Rodar todos os testes e Clippy no workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ---
@@ -114,16 +117,18 @@ Toda a engenharia de borda do projeto está documentada em `docs/`:
 
 ```text
 Detona/
-├── src/
-│   ├── main.rs                  # Ponto de entrada da TUI/sniffer (v0.1)
-│   ├── interface_selector.rs    # Seletor interativo de interfaces (ratatui)
-│   ├── programs.rs              # Listagem de interfaces (a migrar para Netlink)
-│   ├── tcp_sniffer.rs           # Wrapper tcpdump (a substituir por detona-backend)
-│   └── filters/                 # Crate núcleo: dissector, rules, engine e capture pcap
+├── Cargo.toml                   # Workspace unificado (lints + workspace deps)
+├── configs/
+│   └── detona.example.toml      # Configuração declarativa de exemplo (schema v1)
+├── crates/
+│   ├── detona-core/             # Tipos validados, dissector L2-L4, rules, engine e config TOML
+│   ├── detona-net/              # Descoberta nativa Linux (/sys/class/net + getifaddrs)
+│   ├── detona-capture/          # Captura live libpcap e replay offline .pcap
+│   └── detona-cli/              # Binário `detona` (CLI clap + TUI ratatui)
 └── docs/
     ├── architecture.md          # Visão geral e fluxo de pacotes de borda
     ├── roadmap.md               # Fases 0 a 4
     ├── feature-matrix.md        # Comparativo pfSense / FortiGate
-    ├── specs/                   # 15 especificações técnicas (00..14)
-    └── v1/architecture/         # Diagramas C4 (PlantUML + PNG) e ADRs
+    ├── specs/                   # 17 especificações técnicas (00..16)
+    └── v1/architecture/         # Diagramas C4 (PlantUML + PNG) e 7 ADRs
 ```

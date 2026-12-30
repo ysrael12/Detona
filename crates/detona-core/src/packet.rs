@@ -1,9 +1,12 @@
-use crate::utils_types::Protocol;
+//! L2–L4 packet dissection powered by `etherparse`.
+
+use crate::types::Protocol;
 use etherparse::{NetSlice, SlicedPacket, TransportSlice};
 use std::net::IpAddr;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct PackageInfo {
+/// Extracted packet metadata evaluated by the policy engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PacketInfo {
     pub protocol: Protocol,
     pub origin_port: Option<u16>,
     pub destination_port: Option<u16>,
@@ -13,20 +16,21 @@ pub struct PackageInfo {
     pub size: usize,
 }
 
-/// Parse a raw Ethernet frame (14-byte Ethernet header + payload).
-pub fn parse_ethernet(frame: &[u8]) -> Option<PackageInfo> {
+/// Parses a raw Ethernet frame (14-byte Ethernet header + payload).
+#[must_use]
+pub fn parse_ethernet(frame: &[u8]) -> Option<PacketInfo> {
     let sliced = SlicedPacket::from_ethernet(frame).ok()?;
     extract_info(&sliced, frame.len())
 }
 
-/// Parse a raw IP packet (IPv4 or IPv6), no link layer.
-/// Use this for captures made with `tcpdump -i any`, which strips Ethernet.
-pub fn parse_ip(packet: &[u8]) -> Option<PackageInfo> {
+/// Parses a raw IP packet (IPv4 or IPv6), with no link-layer header.
+#[must_use]
+pub fn parse_ip(packet: &[u8]) -> Option<PacketInfo> {
     let sliced = SlicedPacket::from_ip(packet).ok()?;
     extract_info(&sliced, packet.len())
 }
 
-fn extract_info(sliced: &SlicedPacket, size: usize) -> Option<PackageInfo> {
+fn extract_info(sliced: &SlicedPacket<'_>, size: usize) -> Option<PacketInfo> {
     let net = sliced.net.as_ref()?;
 
     let (origin_ip, destination_ip) = match net {
@@ -64,7 +68,7 @@ fn extract_info(sliced: &SlicedPacket, size: usize) -> Option<PackageInfo> {
         _ => return None,
     };
 
-    Some(PackageInfo {
+    Some(PacketInfo {
         protocol,
         origin_port,
         destination_port,
@@ -81,10 +85,6 @@ mod tests {
 
     // Real TCP SYN captured with:
     //   sudo tcpdump -i any -c 1 -x 'tcp and port 4443'
-    //
-    // Starts at the IP layer (no Ethernet header) — typical of `-i any`
-    // on Linux, which uses "cooked" capture. 60 bytes total:
-    // IPv4 (20) + TCP with options (40).
     const IP_PACKET: &[u8] = &[
         0x45, 0x00, 0x00, 0x3c, // IPv4: ver+IHL, DSCP, total len 60
         0x17, 0x68, 0x40, 0x00, // ID, flags DF
@@ -99,16 +99,14 @@ mod tests {
         0x02, 0x04, 0x05, 0xb4, // TCP option: MSS 1460
         0x04, 0x02, // TCP option: SACK permitted
         0x08, 0x0a, // TCP option: Timestamp
-        0x97, 0xf7, 0x1e, 0x34, //   tsval
-        0x00, 0x00, 0x00, 0x00, //   tsecr
+        0x97, 0xf7, 0x1e, 0x34, // tsval
+        0x00, 0x00, 0x00, 0x00, // tsecr
         0x01, 0x03, 0x03, 0x07, // NOP, Window Scale 7
     ];
 
-    // Synthetic Ethernet header (14 bytes), used only to feed parse_ethernet.
-    // MACs are fake and irrelevant — parse_ethernet doesn't expose them.
     const ETH_HEADER: &[u8] = &[
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, // dst MAC (fake)
-        0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, // src MAC (fake)
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, // dst MAC
+        0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, // src MAC
         0x08, 0x00, // EtherType = IPv4
     ];
 
@@ -147,7 +145,6 @@ mod tests {
 
     #[test]
     fn truncated_ip_packet_returns_none() {
-        // Header IP ok, but only 10 bytes total — no room for TCP.
         assert!(parse_ip(&IP_PACKET[..10]).is_none());
     }
 
@@ -159,16 +156,13 @@ mod tests {
 
     #[test]
     fn garbage_bytes_returns_none() {
-        // Version nibble 0xf isn't 4 or 6 — etherparse should reject.
         let garbage = [0xff; 60];
         assert!(parse_ip(&garbage).is_none());
     }
 
     #[test]
     fn ethernet_wrong_ethertype_is_ignored() {
-        // Change EtherType to ARP (0x0806) — parse_ethernet should not
-        // produce an IP packet from the payload.
-        let mut frame = Vec::new();
+        let mut frame = Vec::with_capacity(ETH_HEADER.len() + IP_PACKET.len());
         frame.extend_from_slice(ETH_HEADER);
         frame[12] = 0x08;
         frame[13] = 0x06;

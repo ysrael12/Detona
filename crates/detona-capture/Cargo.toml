@@ -1,0 +1,15 @@
+[package]
+name = "detona-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+detona-core.workspace = true
+pcap.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
