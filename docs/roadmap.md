@@ -59,10 +59,13 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 
 ---
 
-## Fase 4 — Alta Escala e Recursos Enterprise (Futuro)
-*Objetivo: escalar para cenários de altíssimo throughput e alta disponibilidade.*
+## Fase 4 — Daemon 24/7, Front-end HTMX + Three.js 3D VPN, OpenVPN, RBAC e Alta Escala (Em Andamento)
+*Objetivo: consolidar o daemon de produção, visualização interativa de túneis/rede e recursos enterprise.*
 
+- [x] **Daemon Supervisor (`detona-daemon` / `detonad`) & `systemd`:** servidor IPC Unix Domain Socket (`/run/detona/detonad.sock`), worker de Event Sink (JSONL rotativo + Syslog RFC 5424), worker de SLA probes Multi-WAN e unit `deploy/detonad.service` endurecida (`CAP_NET_ADMIN`/`CAP_NET_RAW`).
+- [x] **Web UI Componentizada em HTMX + Visualização 3D de Túneis VPN (Three.js) & Ilustrações SVG:** componentes SSR em `detona-web/src/components/`, HTMX 2.0 e Three.js embarcados offline via `rust-embed`, mapa 3D interativo de WireGuard/IPsec S2S/OpenVPN/Zonas com animação de pacotes + inspetor lateral HTMX + ilustrações vetoriais SVG de borda e túneis + CRUD de políticas.
+- [x] **OpenVPN (`VpnBackendKind::OpenVpn`):** suporte a túneis OpenVPN endurecidos (TCP/443 e UDP/1194, TLS 1.3, `AES-256-GCM`, `tls-crypt`, perfis `.ovpn` e revogação CRL) para redes restritivas.
+- [x] **Multi-usuário / RBAC na Web UI:** perfis *Admin*, *SecOps Read-Only* e *Auditor* com controle de permissão nos endpoints HTMX/API e tela de matriz RBAC.
+- [ ] **Hardening & Lacunas Funcionais ([Spec 18](./specs/18-hardening-and-functional-gaps.md)):** ligar a Web UI ao Safe Apply e à conta do `setup`, corrigir OpenVPN, Multi-WAN e topologia, e cumprir o gate de exposição (TLS, CSRF, bloqueio no MFA) antes de escutar fora de `127.0.0.1`.
 - [ ] **Backend eBPF/XDP (`aya`):** drop de Threat Feeds e SYN/UDP floods no driver da NIC em line-rate.
-- [ ] **OpenVPN (`VpnProvider::OpenVpn`):** suporte a túneis OpenVPN (TCP/443 e UDP/1194) com PKI gerenciada para redes restritivas, reutilizando a zona `VPN_MGMT`/`VPN_REMOTE`.
 - [ ] **Alta Disponibilidade (HA):** integração VRRP (Active/Passive) + replicação de sessões Conntrack (`conntrackd` ou protocolo próprio).
-- [ ] **Multi-usuário / RBAC na Web UI:** perfis *Admin*, *SecOps Read-Only* e *Auditor* com auditoria completa.

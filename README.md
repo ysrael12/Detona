@@ -2,7 +2,7 @@
 
 ![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust)
 ![Platform](https://img.shields.io/badge/Platform-Linux-blue?logo=linux)
-![Status](https://img.shields.io/badge/Status-NGFW%20v0.5%20%E2%80%94%20Fase%203-brightgreen)
+![Status](https://img.shields.io/badge/Status-NGFW%20v0.6%20%E2%80%94%20HTMX%20%2B%203D%20VPN%20%2B%20Daemon-brightgreen)
 ![Architecture](https://img.shields.io/badge/Architecture-C4%20%2B%20ADRs-purple)
 
 **Detona** é um **firewall de borda (gateway / perimeter firewall)** em **Rust** para Linux, inspirado em recursos de firewalls corporativos como **pfSense** e **FortiGate**.
@@ -35,17 +35,17 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 
 ---
 
-## Estado Atual (`v0.5` — Fase 3 Concluída) vs. Roadmap
+## Estado Atual (`v0.6` — Daemon, HTMX + Three.js 3D VPN, OpenVPN & RBAC) vs. Roadmap
 
 ### O que já funciona hoje
-- **Cargo Workspace modular em 10 crates** (`detona-core`, `detona-net`, `detona-capture`, `detona-backend`, `detona-vpn`, `detona-intel`, `detona-dpi`, `detona-obs`, `detona-web`, `detona-cli`) com **67 testes unitários** passando (`0 warnings` no Clippy `-D warnings`).
-- **Threat Intelligence & DoS / Port-Scan** ([detona-intel](./crates/detona-intel)): 21 feeds gratuitos pré-configurados em [configs/feeds.presets.toml](./configs/feeds.presets.toml), agregação de CIDRs, proteção anti-lockout (`always_exclude`), `nftables` meters/`synproxy` e detector de port scan com allowlist.
-- **DPI L7, App Control & DNS/SNI Filtering** ([detona-dpi](./crates/detona-dpi)): zero `unsafe`; `DomainSuffixTrie` com wildcards, parsers DNS RFC 1035, TLS ClientHello (SNI/ALPN/JA3 MD5 com filtro GREASE), HTTP/1.x, SSH e BitTorrent + `DpiInspector` com hot-reload `ArcSwap` e `AllowAndOffload` (`ct mark`).
-- **QoS (`tc`) & Multi-WAN / SD-WAN** ([detona-net](./crates/detona-net)): compilação `tc` HTB + FQ_CoDel / CAKE DiffServ4 + marcas `nftables`; rastreamento SLA com histerese anti-flapping e PBR (`ip route`/`ip rule fwmark` + stickiness `ct mark`).
-- **Enforcement Real `nftables` + NAT** ([detona-backend](./crates/detona-backend)): compilação atômica isolada em `table inet detona` (**ADR-0002**), named sets por zona, bogons, scrubbing TCP, Masquerade, SNAT, PortForward/DNAT com `auto_filter_rule` + Hairpin NAT e 1:1 NAT, além de `detona apply --dry-run` (sem root) e laboratório em Linux `netns` ([tests/netns/run_edge_lab.sh](./tests/netns/run_edge_lab.sh)).
-- **VPN WireGuard Nativa (`wg-mgmt`)** ([detona-vpn](./crates/detona-vpn)): `VpnProvider` extensível (pronto para OpenVPN), geração nativa X25519 (`x25519-dalek`), arquivos de chave `0600`, perfis split-tunnel `.conf` e **QR Code Unicode no terminal**.
-- **Web UI SPA Embarcada + TUI Dashboard em 6 Abas + Observability** ([detona-web](./crates/detona-web), [detona-obs](./crates/detona-obs), [dashboard.rs](./crates/detona-cli/src/dashboard.rs)): SPA embarcada (`rust-embed`, `CSP: default-src 'self'`), Auth Argon2id + MFA TOTP, `EventPipeline` non-blocking, Syslog RFC 5424, JSONL rotativo, Prometheus `/metrics`, `detona setup` (5 etapas) e `detona dashboard` (6 abas).
-- **Motor L2–L4 Stateful & Revisões/Safe Apply**: Conntrack `DashMap`, `ArcSwap` hot-reload, `RevisionManager` (`diff`, `revisions`, `rollback`) e `SafeApplyController` (*dead-man's switch*).
+- **Cargo Workspace modular em 11 crates** (`detona-core`, `detona-net`, `detona-capture`, `detona-backend`, `detona-vpn`, `detona-intel`, `detona-dpi`, `detona-obs`, `detona-web`, `detona-daemon`, `detona-cli`) com **71 testes unitários** passando (`0 warnings` no Clippy `-D warnings`).
+- **Web UI Componentizada em HTMX + Visualização 3D de Túneis VPN (Three.js) + Ilustrações SVG** ([detona-web](./crates/detona-web)):
+  - Componentes SSR reutilizáveis em Rust (`overview`, `vpn_topology`, `policies`, `feeds`, `metrics`, `rbac`, `auth`, `network_art`) com **HTMX 2.0** e **Three.js** embarcados 100% offline via `rust-embed`.
+  - **Mapa 3D Interativo de Túneis VPN** (`/ui/vpn-topology` + `/api/v1/vpn/topology`): renderiza em WebGL o gateway Detona, WireGuard + peers, IPsec Site-to-Site WAN-to-WAN (primário + failover backup), OpenVPN e zonas de segurança com pacotes animados e clique raycast abrindo o inspetor HTMX.
+  - **Ilustrações vetoriais SVG** animadas da arquitetura de borda e dos túneis criptografados + CRUD de políticas com **RBAC multi-usuário** (*Admin*, *SecOps Read-Only*, *Auditor*).
+- **Daemon Supervisor `detonad` & `systemd`** ([detona-daemon](./crates/detona-daemon), [detonad.service](./deploy/detonad.service)): controle IPC via Unix Domain Socket (`/run/detona/detonad.sock`), worker de Event Sink (JSONL rotativo + Syslog RFC 5424), worker de SLA probes Multi-WAN e hardening `CAP_NET_ADMIN`/`CAP_NET_RAW`.
+- **VPN Multi-Protocolo** ([detona-vpn](./crates/detona-vpn)): WireGuard nativo (`wg-mgmt` X25519 + QR Code), **IPsec Site-to-Site WAN-to-WAN** (IKEv2/XFRM VTI + `swanctl.conf`), e **OpenVPN** endurecido (TCP/443 & UDP/1194, TLS 1.3, `AES-256-GCM`).
+- **Threat Intel, DoS, DPI L7, QoS & Multi-WAN**: 21 feeds gratuitos ([configs/feeds.presets.toml](./configs/feeds.presets.toml)), `DosNftCompiler` + `PortScanDetector`, DPI zero-`unsafe` (DNS/TLS SNI+ALPN+JA3/HTTP/SSH/BitTorrent), `tc` HTB+FQ_CoDel/CAKE, SD-WAN com histerese e TUI Dashboard em 6 abas.
 
 ### Roadmap de Evolução (Firewall de Borda)
 
@@ -93,8 +93,11 @@ cargo run -- feeds list --profile security_core
 # Testar o motor DPI / DomainSuffixTrie contra domínios e wildcards
 cargo run -- dpi test --domain track.ads.example.com
 
-# Subir a Web UI SPA embarcada + Prometheus /metrics (modo dev local 127.0.0.1)
+# Subir a Web UI HTMX + Visualização 3D de Túneis VPN (Three.js) em dev local (127.0.0.1:8443)
 cargo run -- --config configs/detona.edge.example.toml web serve --allow-local-dev --port 8443
+
+# Rodar o daemon supervisor `detonad` (IPC Unix Socket + Event Sink + SLA Probes + Web UI)
+cargo run -- --config configs/detona.edge.example.toml daemon --ipc-socket /tmp/detonad.sock --event-log /tmp/detona-events.jsonl --allow-local-dev
 
 # Listar interfaces Linux nativamente (suporta --json)
 cargo run -- interfaces

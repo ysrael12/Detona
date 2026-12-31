@@ -1,0 +1,27 @@
+[Unit]
+Description=Detona Linux Edge Firewall Daemon (NGFW Control Plane, Web UI & Telemetry)
+Documentation=https://github.com/ysrael12/Detona
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/detona --config /etc/detona/detona.toml daemon --ipc-socket /run/detona/detonad.sock --presets /etc/detona/feeds.presets.toml
+Restart=on-failure
+RestartSec=3
+
+# Least-privilege Linux hardening (Spec 14)
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RuntimeDirectory=detona
+RuntimeDirectoryMode=0750
+StateDirectory=detona
+LogsDirectory=detona
+ReadWritePaths=/var/lib/detona /var/log/detona /run/detona
+
+[Install]
+WantedBy=multi-user.target
