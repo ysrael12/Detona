@@ -1,24 +1,43 @@
-//! Declarative firewall rule model and packet matching.
+//! Declarative edge firewall policy rule model (Spec 05).
 
-use crate::packet::PacketInfo;
-use crate::types::{Action, IpMatch, PortRange, Protocol};
+use crate::types::{Action, Direction, IpMatch, MatchList, PortRange, Protocol, ZoneName};
 use serde::{Deserialize, Serialize};
 
 const fn default_enabled() -> bool {
     true
 }
 
-/// A single ordered firewall rule with orthogonal logging (`log: bool`).
+/// Ordered firewall policy rule supporting both Zone-to-Zone/Object matching and inline predicates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Rule {
+pub struct PolicyRule {
     pub id: u32,
     pub name: String,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub floating: bool,
+    #[serde(default)]
+    pub direction: Option<Direction>,
+    #[serde(default)]
+    pub src_zone: Option<ZoneName>,
+    #[serde(default)]
+    pub dst_zone: Option<ZoneName>,
+    #[serde(default)]
+    pub src_addr: MatchList<String>,
+    #[serde(default)]
+    pub dst_addr: MatchList<String>,
+    #[serde(default)]
+    pub services: MatchList<String>,
+    #[serde(default)]
+    pub schedule: Option<String>,
     pub action: Action,
     #[serde(default)]
     pub log: bool,
+    #[serde(default)]
+    pub comment: Option<String>,
+
+    // Optional inline L3/L4 fields for lightweight rules without named objects.
     #[serde(default)]
     pub protocol: Option<Protocol>,
     #[serde(default)]
@@ -33,52 +52,34 @@ pub struct Rule {
     pub interface: Option<String>,
 }
 
-impl Rule {
-    /// Returns `true` if `self` is enabled and every configured predicate matches `pkt`.
+/// Backwards-compatible alias for [`PolicyRule`].
+pub type Rule = PolicyRule;
+
+impl PolicyRule {
+    /// Creates a minimal enabled rule with all match criteria set to `Any`.
     #[must_use]
-    pub fn matches(&self, pkt: &PacketInfo) -> bool {
-        if !self.enabled {
-            return false;
+    pub fn minimal(id: u32, name: impl Into<String>, action: Action) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            enabled: true,
+            floating: false,
+            direction: None,
+            src_zone: None,
+            dst_zone: None,
+            src_addr: MatchList::any(),
+            dst_addr: MatchList::any(),
+            services: MatchList::any(),
+            schedule: None,
+            action,
+            log: false,
+            comment: None,
+            protocol: None,
+            origin_port: None,
+            destination_port: None,
+            origin_ip: None,
+            destination_ip: None,
+            interface: None,
         }
-
-        if let Some(proto) = self.protocol
-            && proto != pkt.protocol
-        {
-            return false;
-        }
-
-        if let Some(range) = self.origin_port {
-            match pkt.origin_port {
-                Some(p) if range.contains(p) => {}
-                _ => return false,
-            }
-        }
-
-        if let Some(range) = self.destination_port {
-            match pkt.destination_port {
-                Some(p) if range.contains(p) => {}
-                _ => return false,
-            }
-        }
-
-        if let Some(ip_match) = self.origin_ip
-            && !ip_match.contains(pkt.origin_ip)
-        {
-            return false;
-        }
-
-        if let Some(ip_match) = self.destination_ip
-            && !ip_match.contains(pkt.destination_ip)
-        {
-            return false;
-        }
-
-        if let Some(iface) = &self.interface
-            && pkt.interface.as_deref() != Some(iface.as_str())
-        {
-            return false;
-        }
-
-        true
     }
 }

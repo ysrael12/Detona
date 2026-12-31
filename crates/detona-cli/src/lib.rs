@@ -8,7 +8,8 @@ use crate::tui::InterfaceSelector;
 use color_eyre::Result;
 use detona_capture::{observe_live, observe_pcap_file};
 use detona_core::{Action, ConfigError, Decision, Engine, FirewallConfig, PacketInfo};
-use detona_net::list_interfaces;
+use detona_net::{list_interfaces, read_sysctl_status};
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,7 +61,7 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Validate { path } => {
             let target = path
                 .or(cli.config)
-                .unwrap_or_else(|| "configs/detona.example.toml".into());
+                .unwrap_or_else(|| "configs/detona.edge.example.toml".into());
             run_validate(&target, cli.json)
         }
         Commands::Interfaces => run_interfaces(cli.json),
@@ -102,23 +103,32 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
 fn run_validate(path: &Path, json: bool) -> Result<ExitCode> {
     match FirewallConfig::from_file(path) {
         Ok(cfg) => {
+            let report = cfg.validate_with_warnings()?;
             if json {
                 let payload = serde_json::json!({
                     "valid": true,
                     "path": path.display().to_string(),
                     "schema_version": cfg.schema_version,
-                    "rules": cfg.rules.len(),
+                    "zones": cfg.zones.len(),
+                    "policies": cfg.policies.len(),
+                    "conntrack_enabled": cfg.conntrack.enabled,
                     "default_action": cfg.defaults.action,
+                    "warnings": report.warnings,
                 });
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 println!(
-                    "OK: `{}` is valid (schema v{}, {} rules, default={})",
+                    "OK: `{}` is valid (schema v{}, {} zones, {} policies, conntrack={}, default={})",
                     path.display(),
                     cfg.schema_version,
-                    cfg.rules.len(),
+                    cfg.zones.len(),
+                    cfg.policies.len(),
+                    cfg.conntrack.enabled,
                     cfg.defaults.action
                 );
+                for warn in &report.warnings {
+                    eprintln!("WARN: {warn}");
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -141,15 +151,36 @@ fn run_validate(path: &Path, json: bool) -> Result<ExitCode> {
 
 fn run_interfaces(json: bool) -> Result<ExitCode> {
     let interfaces = list_interfaces()?;
+    let sysctl = read_sysctl_status();
+
     if json {
-        println!("{}", serde_json::to_string_pretty(&interfaces)?);
+        let payload = serde_json::json!({
+            "sysctl": sysctl,
+            "interfaces": interfaces,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(ExitCode::SUCCESS);
     }
 
+    let mut out = io::stdout().lock();
+    if let Err(err) = writeln!(
+        out,
+        "Host forwarding: ipv4={} ipv6={}",
+        fmt_opt_bool(sysctl.ipv4_forwarding),
+        fmt_opt_bool(sysctl.ipv6_forwarding)
+    ) {
+        if err.kind() == io::ErrorKind::BrokenPipe {
+            return Ok(ExitCode::SUCCESS);
+        }
+        return Err(err.into());
+    }
     for iface in interfaces {
         let state = if iface.is_up { "UP" } else { "DOWN" };
         let mtu = iface.mtu.map_or_else(|| "-".to_owned(), |m| m.to_string());
         let mac = iface.mac.as_deref().unwrap_or("-");
+        let rpf = iface
+            .rp_filter
+            .map_or_else(|| "-".to_owned(), |v| v.to_string());
         let ips: Vec<String> = iface
             .ipv4
             .iter()
@@ -161,13 +192,27 @@ fn run_interfaces(json: bool) -> Result<ExitCode> {
         } else {
             ips.join(", ")
         };
-        println!(
-            "{:>2}: {:<14} state={:<4} mtu={:<5} mac={:<17} addrs={ip_display}",
-            iface.index, iface.name, state, mtu, mac
-        );
+        if let Err(err) = writeln!(
+            out,
+            "{:>2}: {:<14} kind={:<9} state={:<4} mtu={:<5} rpf={rpf} mac={:<17} addrs={ip_display}",
+            iface.index, iface.name, iface.kind, state, mtu, mac
+        ) {
+            if err.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(ExitCode::SUCCESS);
+            }
+            return Err(err.into());
+        }
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+fn fmt_opt_bool(val: Option<bool>) -> &'static str {
+    match val {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    }
 }
 
 fn select_interface_tui() -> Result<Option<String>> {
@@ -203,7 +248,7 @@ fn run_observe(iface: &str, cli_bpf: Option<&str>, engine: &Engine) -> Result<Ex
 
     eprintln!(
         "Observing {iface} in dry-run mode ({} active rules, default={}); press Ctrl+C to stop.",
-        engine.rules().len(),
+        engine.active_rule_count(),
         engine.default_action()
     );
     if let Some(bpf) = effective_bpf.filter(|f| !f.trim().is_empty()) {
@@ -225,12 +270,14 @@ fn run_replay(path: &Path, engine: &Engine, quiet: bool, json: bool) -> Result<E
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
         println!(
-            "Replay summary: total={} parsed={} accept={} drop={} reject={} logged={}",
+            "Replay summary: total={} parsed={} accept={} drop={} reject={} conntrack={} anomalies={} logged={}",
             summary.total_packets,
             summary.parsed_packets,
             summary.accepted,
             summary.dropped,
             summary.rejected,
+            summary.conntrack_hits,
+            summary.anomalies,
             summary.logged,
         );
     }
@@ -249,12 +296,15 @@ fn print_decision(info: &PacketInfo, decision: &Decision) {
         .matched_rule_id
         .map_or_else(|| "default".to_owned(), |id| format!("rule#{id}"));
     let log_tag = if decision.should_log { " [LOG]" } else { "" };
+    let anomaly_tag = info
+        .anomaly
+        .map_or_else(String::new, |a| format!(" anomaly={a}"));
     let src_port = format_port(info.origin_port);
     let dst_port = format_port(info.destination_port);
 
     println!(
-        "{label:<12} ({rule:<8}){log_tag} iface={iface} proto={} {}:{src_port} -> {}:{dst_port} size={}B",
-        info.protocol, info.origin_ip, info.destination_ip, info.size
+        "{label:<12} ({rule:<8} {}){log_tag} iface={iface} proto={} {}:{src_port} -> {}:{dst_port} ttl={} size={}B{anomaly_tag}",
+        decision.reason, info.protocol, info.origin_ip, info.destination_ip, info.ttl, info.size
     );
 }
 

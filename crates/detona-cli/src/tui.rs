@@ -190,6 +190,7 @@ impl InterfaceSelector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use detona_net::InterfaceKind;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -198,12 +199,14 @@ mod tests {
         let ifaces = vec![NetworkInterface {
             index: 1,
             name: "lo".to_owned(),
+            kind: InterfaceKind::Loopback,
             mac: None,
             ipv4: vec!["127.0.0.1/8".parse().unwrap()],
             ipv6: vec!["::1/128".parse().unwrap()],
             mtu: Some(65536),
             is_up: true,
             is_loopback: true,
+            rp_filter: Some(0),
         }];
         let mut selector = InterfaceSelector::new(ifaces);
         let backend = TestBackend::new(80, 24);

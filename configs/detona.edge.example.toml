@@ -1,0 +1,135 @@
+# Configuração completa de exemplo — Detona Edge Firewall (Fase 1 / Schema v1)
+schema_version = 1
+
+[system]
+enable_ipv4_forwarding = true
+enable_ipv6_forwarding = false
+drop_anomalies = true
+anti_lockout_ports = [22, 8443]
+
+[defaults]
+action = { type = "drop" }
+log_default_deny = true
+
+[conntrack]
+enabled = true
+max_sessions = 100000
+max_sessions_per_src_ip = 2000
+strict_tcp = true
+tcp_syn_sent_secs = 30
+tcp_established_secs = 3600
+udp_unreplied_secs = 30
+udp_assured_secs = 120
+
+# ── Security Zones (ADR-0006: exclusivas por interface) ─────────────────────
+[[zones]]
+name = "WAN"
+members = ["eth0", "eth1"]
+intra_zone_action = { type = "drop" }
+block_bogons = true
+rpf_mode = "loose"
+allow_mgmt_input = false
+
+[[zones]]
+name = "LAN"
+members = ["eth2", "eth2.10"]
+intra_zone_action = { type = "accept" }
+block_bogons = false
+rpf_mode = "strict"
+allow_mgmt_input = false
+
+[[zones]]
+name = "DMZ"
+members = ["eth2.20"]
+intra_zone_action = { type = "drop" }
+block_bogons = false
+rpf_mode = "strict"
+allow_mgmt_input = false
+
+[[zones]]
+name = "VPN_MGMT"
+members = ["wg-mgmt"]
+intra_zone_action = { type = "drop" }
+block_bogons = false
+rpf_mode = "strict"
+allow_mgmt_input = true
+
+# ── Objects: Addresses, Services & Schedules (Spec 02) ──────────────────────
+[objects.addresses.lan_corp]
+type = "cidr"
+value = "192.168.10.0/24"
+
+[objects.addresses.dmz_web]
+type = "cidr"
+value = "10.20.0.10/32"
+
+[objects.addresses.vpn_admins]
+type = "cidr"
+value = "10.250.0.0/24"
+
+[objects.addresses.trusted_internal]
+type = "group"
+members = ["lan_corp", "vpn_admins"]
+
+[objects.services.web_tls]
+protocol = "tcp"
+dst_ports = [{ start = 443, end = 443 }, { start = 8443, end = 8443 }]
+
+[objects.services.dns_udp]
+protocol = "udp"
+dst_ports = [{ start = 53, end = 53 }]
+
+[objects.services.wireguard_mgmt]
+protocol = "udp"
+dst_ports = [{ start = 51820, end = 51820 }]
+
+[objects.services.telnet]
+protocol = "tcp"
+dst_ports = [{ start = 23, end = 23 }]
+
+[objects.schedules.business_hours]
+kind = "recurring"
+days = ["Mon", "Tue", "Wed", "Thu", "Fri"]
+start = "08:00:00"
+end = "18:30:00"
+
+# ── Policies (Floating + Zone-to-Zone, Spec 05) ─────────────────────────────
+[[policies]]
+id = 10
+name = "Bloquear Telnet globalmente com TCP RST"
+floating = true
+services = { items = ["telnet"] }
+action = { type = "reject", mode = "tcp_reset" }
+log = true
+
+[[policies]]
+id = 20
+name = "Permitir handshake WireGuard na WAN"
+direction = "input"
+src_zone = "WAN"
+services = { items = ["wireguard_mgmt"] }
+action = { type = "accept" }
+log = false
+
+[[policies]]
+id = 100
+name = "LAN para Internet (HTTPS + DNS em horário comercial)"
+direction = "forward"
+src_zone = "LAN"
+dst_zone = "WAN"
+src_addr = { items = ["lan_corp"] }
+services = { items = ["web_tls", "dns_udp"] }
+schedule = "business_hours"
+action = { type = "accept" }
+log = true
+
+[[policies]]
+id = 200
+name = "WAN para Reverse Proxy na DMZ"
+direction = "forward"
+src_zone = "WAN"
+dst_zone = "DMZ"
+dst_addr = { items = ["dmz_web"] }
+services = { items = ["web_tls"] }
+action = { type = "accept" }
+log = true

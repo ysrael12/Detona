@@ -1,5 +1,7 @@
-//! Native Linux networking primitives (interface discovery, metadata, and future Netlink/NAT/QoS).
+//! Native Linux networking primitives (interface discovery, kinds, and forwarding/uRPF sysctls).
 
 pub mod interfaces;
 
-pub use interfaces::{NetError, NetworkInterface, list_interfaces};
+pub use interfaces::{
+    InterfaceKind, NetError, NetworkInterface, SysctlStatus, list_interfaces, read_sysctl_status,
+};

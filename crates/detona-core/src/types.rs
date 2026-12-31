@@ -1,4 +1,4 @@
-//! Fundamental validated types for firewall rules and packets.
+//! Fundamental validated types for firewall rules, zones, and packets.
 
 use ipnet::IpNet;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -17,15 +17,91 @@ pub enum TypeError {
     /// An IP address or CIDR string could not be parsed.
     #[error("invalid IP address or CIDR `{value}`")]
     InvalidIpMatch { value: String },
+
+    /// An IP range was constructed with mismatched address families or `start > end`.
+    #[error("invalid IP range: `{start}`..=`{end}`")]
+    InvalidIpRange { start: IpAddr, end: IpAddr },
+
+    /// A security zone name was blank.
+    #[error("zone name must not be empty")]
+    EmptyZoneName,
 }
 
-/// Supported L4/L3 transport protocols.
+/// Validated non-empty logical security zone identifier (e.g., `WAN`, `LAN`, `DMZ`, `MGMT`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub struct ZoneName(String);
+
+impl ZoneName {
+    /// Creates a new validated [`ZoneName`].
+    ///
+    /// # Errors
+    /// Returns [`TypeError::EmptyZoneName`] if `name` is empty or whitespace-only.
+    pub fn new(name: impl Into<String>) -> Result<Self, TypeError> {
+        let s = name.into();
+        if s.trim().is_empty() {
+            return Err(TypeError::EmptyZoneName);
+        }
+        Ok(Self(s))
+    }
+
+    /// Borrows the zone name as `&str`.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ZoneName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for ZoneName {
+    type Err = TypeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ZoneName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::new(raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Packet traversal direction on an edge gateway (Spec 03 / Spec 05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// Destined to the firewall host itself (SSH, Web UI, DNS, ICMP).
+    Input,
+    /// Originated by the firewall host itself (probes, threat feeds, syslog).
+    Output,
+    /// Routed across interfaces/zones (e.g., `LAN -> WAN`, `WAN -> DMZ`).
+    Forward,
+}
+
+impl fmt::Display for Direction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input => f.write_str("INPUT"),
+            Self::Output => f.write_str("OUTPUT"),
+            Self::Forward => f.write_str("FORWARD"),
+        }
+    }
+}
+
+/// Supported concrete L4/L3 protocols extracted from packets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
     Tcp,
     Udp,
     Icmp,
+    Icmpv6,
 }
 
 impl fmt::Display for Protocol {
@@ -34,6 +110,48 @@ impl fmt::Display for Protocol {
             Self::Tcp => f.write_str("TCP"),
             Self::Udp => f.write_str("UDP"),
             Self::Icmp => f.write_str("ICMP"),
+            Self::Icmpv6 => f.write_str("ICMPv6"),
+        }
+    }
+}
+
+/// Protocol matcher used in services and policies (Spec 02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtocolSpec {
+    Any,
+    Tcp,
+    Udp,
+    Icmp,
+    Icmpv6,
+    Number(u8),
+}
+
+impl ProtocolSpec {
+    /// Returns `true` if `proto` matches this specification.
+    #[must_use]
+    pub const fn matches(self, proto: Protocol) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Tcp => matches!(proto, Protocol::Tcp),
+            Self::Udp => matches!(proto, Protocol::Udp),
+            Self::Icmp => matches!(proto, Protocol::Icmp),
+            Self::Icmpv6 => matches!(proto, Protocol::Icmpv6),
+            Self::Number(n) => matches!(
+                (n, proto),
+                (6, Protocol::Tcp) | (17, Protocol::Udp) | (1, Protocol::Icmp) | (58, Protocol::Icmpv6)
+            ),
+        }
+    }
+}
+
+impl From<Protocol> for ProtocolSpec {
+    fn from(p: Protocol) -> Self {
+        match p {
+            Protocol::Tcp => Self::Tcp,
+            Protocol::Udp => Self::Udp,
+            Protocol::Icmp => Self::Icmp,
+            Protocol::Icmpv6 => Self::Icmpv6,
         }
     }
 }
@@ -47,7 +165,7 @@ pub enum RejectMode {
     IcmpAdminProhibited,
 }
 
-/// Terminal verdict applied to a packet (logging is orthogonal via `Rule::log`).
+/// Terminal verdict applied to a packet (logging is orthogonal via `log: bool`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
@@ -217,6 +335,86 @@ impl<'de> Deserialize<'de> for IpMatch {
     }
 }
 
+/// Validated inclusive IP range (`start <= end`, same address family).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IpRange {
+    start: IpAddr,
+    end: IpAddr,
+}
+
+impl IpRange {
+    /// Creates a validated inclusive IP range.
+    ///
+    /// # Errors
+    /// Returns [`TypeError::InvalidIpRange`] if address families differ or `start > end`.
+    pub fn new(start: IpAddr, end: IpAddr) -> Result<Self, TypeError> {
+        let valid = match (start, end) {
+            (IpAddr::V4(a), IpAddr::V4(b)) => a <= b,
+            (IpAddr::V6(a), IpAddr::V6(b)) => a <= b,
+            _ => false,
+        };
+        if !valid {
+            return Err(TypeError::InvalidIpRange { start, end });
+        }
+        Ok(Self { start, end })
+    }
+
+    /// Returns `true` if `addr` falls within `[start, end]`.
+    #[must_use]
+    pub fn contains(self, addr: IpAddr) -> bool {
+        match (self.start, self.end, addr) {
+            (IpAddr::V4(s), IpAddr::V4(e), IpAddr::V4(a)) => a >= s && a <= e,
+            (IpAddr::V6(s), IpAddr::V6(e), IpAddr::V6(a)) => a >= s && a <= e,
+            _ => false,
+        }
+    }
+}
+
+/// Match list supporting optional negation (`invert = true`) and empty = any (Spec 05).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchList<T> {
+    #[serde(default)]
+    pub invert: bool,
+    #[serde(default)]
+    pub items: Vec<T>,
+}
+
+impl<T> Default for MatchList<T> {
+    fn default() -> Self {
+        Self {
+            invert: false,
+            items: Vec::new(),
+        }
+    }
+}
+
+impl<T> MatchList<T> {
+    /// Creates a match-all (`any`) list.
+    #[must_use]
+    pub const fn any() -> Self {
+        Self {
+            invert: false,
+            items: Vec::new(),
+        }
+    }
+
+    /// Creates a positive match list from `items`.
+    #[must_use]
+    pub const fn of(items: Vec<T>) -> Self {
+        Self {
+            invert: false,
+            items,
+        }
+    }
+
+    /// Returns `true` when no items are specified (meaning `any`).
+    #[must_use]
+    pub fn is_any(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +440,15 @@ mod tests {
         let net: IpMatch = "192.168.10.0/24".parse().unwrap();
         assert!(net.contains("192.168.10.42".parse().unwrap()));
         assert!(!net.contains("192.168.11.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn ip_range_validates_order_and_family() {
+        let r = IpRange::new("10.0.0.10".parse().unwrap(), "10.0.0.20".parse().unwrap()).unwrap();
+        assert!(r.contains("10.0.0.15".parse().unwrap()));
+        assert!(!r.contains("10.0.0.21".parse().unwrap()));
+
+        assert!(IpRange::new("10.0.0.20".parse().unwrap(), "10.0.0.10".parse().unwrap()).is_err());
+        assert!(IpRange::new("10.0.0.1".parse().unwrap(), "::1".parse().unwrap()).is_err());
     }
 }
