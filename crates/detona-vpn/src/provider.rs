@@ -10,11 +10,12 @@ use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
-/// Supported VPN backend technologies (WireGuard in v1; OpenVPN reserved for Phase 4).
+/// Supported VPN backend technologies (WireGuard + IPsec Site-to-Site in v1; OpenVPN in Phase 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VpnBackendKind {
     WireGuard,
+    Ipsec,
     OpenVpn,
 }
 

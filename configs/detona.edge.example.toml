@@ -54,6 +54,14 @@ block_bogons = false
 rpf_mode = "strict"
 allow_mgmt_input = true
 
+[[zones]]
+name = "VPN_S2S"
+members = ["xfrm0"]
+intra_zone_action = { type = "drop" }
+block_bogons = false
+rpf_mode = "loose"
+allow_mgmt_input = false
+
 # ── Objects: Addresses, Services & Schedules (Spec 02) ──────────────────────
 [objects.addresses.lan_corp]
 type = "cidr"
@@ -134,6 +142,17 @@ services = { items = ["web_tls"] }
 action = { type = "accept" }
 log = true
 
+[[policies]]
+id = 300
+name = "LAN para Filial SP via IPsec Site-to-Site"
+direction = "forward"
+src_zone = "LAN"
+dst_zone = "VPN_S2S"
+src_addr = { items = ["lan_corp"] }
+dst_addr = { items = ["192.168.20.0/24"] }
+action = { type = "accept" }
+log = true
+
 # ── NAT & Port Forwarding (Spec 07) ─────────────────────────────────────────
 [[nat]]
 id = 1
@@ -176,3 +195,27 @@ address = "10.250.0.1/24"
 external_endpoint = "203.0.113.10:51820"
 mtu = 1420
 private_key_path = "/var/lib/detona/secrets/wg-mgmt.key"
+
+# ── IPsec Site-to-Site (WAN-to-WAN IKEv2 / Route-Based XFRM VTI, Spec 15) ───
+[[vpn.ipsec]]
+name = "matriz-filial-sp"
+enabled = true
+zone = "VPN_S2S"
+local_wan_iface = "eth0"
+backup_wan_iface = "eth1"
+local_id = "fw-matriz.empresa.local"
+remote_gateway = "198.51.100.25"
+remote_id = "fw-filial-sp.empresa.local"
+local_subnets = ["192.168.10.0/24"]
+remote_subnets = ["192.168.20.0/24"]
+ike_version = 2
+ike_proposals = "aes256gcm16-prfsha384-ecp384"
+esp_proposals = "aes256gcm16-ecp384"
+nat_traversal = true
+mss_clamping = true
+mode = { kind = "route_based_vti", xfrm_iface = "xfrm0", if_id = 100, tunnel_address = "169.254.100.1/30" }
+auth = { type = "psk", psk_path = "/var/lib/detona/secrets/ipsec-sp.psk" }
+[vpn.ipsec.dpd]
+delay_secs = 30
+timeout_secs = 120
+action = "restart"

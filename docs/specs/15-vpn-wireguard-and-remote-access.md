@@ -127,7 +127,22 @@ created_at_unix = 1798640000
 
 ---
 
-## 6. Evolução Planejada: OpenVPN (Fase 4)
+## 6. IPsec Site-to-Site (WAN-to-WAN — IKEv2 / ESP / Route-Based XFRM VTI)
+
+Para interligar **diferentes WANs / filiais** (inclusive gateways heterogêneos como pfSense, FortiGate, AWS Site-to-Site VPN e Mikrotik), o Detona suporta nativamente **IPsec IKEv2** em `[[vpn.ipsec]]`:
+
+- **Somente IKEv2 + AEAD moderno:** `ike_version = 2` obrigatório (`aes256gcm16-prfsha384-ecp384`), rejeitando IKEv1 fraco na validação.
+- **Route-Based VTI (Linux XFRM) & Policy-Based:** cria interface dedicada `xfrm0` (`if_id_in`/`if_id_out`) vinculada a uma Security Zone própria (`VPN_S2S`), permitindo roteamento padrão e failover entre **`local_wan_iface`** e **`backup_wan_iface`** com **Dead Peer Detection (DPD)**.
+- **Integração automática no `nftables` (`table inet detona`):**
+  1. `chain input`: abre **IKE (`UDP/500`)**, **NAT-T (`UDP/4500`)** e **ESP (`meta l4proto esp`)** apenas a partir do `remote_gateway` na WAN primária e de backup;
+  2. `chain postrouting_nat`: injeta **IPsec NAT Exemption** (`meta ipsec exists counter accept`) antes do `masquerade` para evitar NAT acidental no tráfego do túnel;
+  3. `chain forward`: aplica **TCP MSS Clamping** (`tcp flags syn tcp option maxseg size set rt mtu`) na saída da zona `VPN_S2S` para evitar fragmentação entre WANs.
+- **Segredos seguros:** PSK (256-bit gerada via `detona vpn psk`) ou certificados X.509 sempre referenciados via arquivo `0600` (`@file:...` no `swanctl.conf`), nunca em texto plano no `detona.toml`.
+- **Compilação offline:** `detona vpn ipsec-render` gera `swanctl.conf` + comandos `ip link add ... type xfrm` e rotas estáticas.
+
+---
+
+## 7. Evolução Planejada: OpenVPN (Fase 4)
 
 A estrutura `[vpn]` já prevê a seção `[[vpn.openvpn]]` implementando a mesma trait `VpnProvider`:
 - Suporte a transporte **TCP/443** ou **UDP/1194** (útil em redes corporativas restritivas que bloqueiam UDP/WireGuard);

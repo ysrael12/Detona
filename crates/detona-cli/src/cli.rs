@@ -105,11 +105,17 @@ pub enum Commands {
     Tui,
 }
 
-/// WireGuard VPN management subcommands.
+/// WireGuard & IPsec Site-to-Site VPN management subcommands.
 #[derive(Debug, Subcommand)]
 pub enum VpnCommands {
     /// Generate a native X25519 WireGuard keypair without external `wg` binaries.
     Keygen,
+
+    /// Generate a 256-bit random Pre-Shared Key (PSK) for IPsec Site-to-Site IKEv2 tunnels.
+    Psk,
+
+    /// Compile IPsec Site-to-Site tunnels from `detona.toml` into `swanctl.conf` and XFRM VTI commands.
+    IpsecRender,
 
     /// Provision a WireGuard management peer and render its split-tunnel `.conf` + terminal QR code.
     PeerAdd {

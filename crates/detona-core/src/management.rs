@@ -157,12 +157,125 @@ pub struct WireGuardTunnelConfig {
     pub peers: Vec<WireGuardPeerConfig>,
 }
 
-/// Top-level `[vpn]` configuration section (WireGuard in v1, OpenVPN planned for Phase 4).
+/// Authentication method for an IPsec Site-to-Site (IKEv2) tunnel (Spec 15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IpsecAuthMode {
+    /// Pre-shared key stored in a `0600` file (never plaintext in `detona.toml`).
+    Psk { psk_path: String },
+    /// Mutual X.509 certificate authentication.
+    Certificate {
+        local_cert_path: String,
+        local_key_path: String,
+        ca_cert_path: String,
+    },
+}
+
+/// Action taken by Dead Peer Detection (DPD) when the remote WAN stops responding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DpdAction {
+    #[default]
+    Restart,
+    Clear,
+    Hold,
+}
+
+const fn default_dpd_delay() -> u32 {
+    30
+}
+const fn default_dpd_timeout() -> u32 {
+    120
+}
+
+/// Dead Peer Detection (DPD) timers for WAN-to-WAN tunnel liveness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IpsecDpdConfig {
+    #[serde(default = "default_dpd_delay")]
+    pub delay_secs: u32,
+    #[serde(default = "default_dpd_timeout")]
+    pub timeout_secs: u32,
+    #[serde(default)]
+    pub action: DpdAction,
+}
+
+impl Default for IpsecDpdConfig {
+    fn default() -> Self {
+        Self {
+            delay_secs: default_dpd_delay(),
+            timeout_secs: default_dpd_timeout(),
+            action: DpdAction::Restart,
+        }
+    }
+}
+
+/// Encapsulation mode for IPsec Site-to-Site tunnels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IpsecMode {
+    /// Route-Based VPN via Linux XFRM interface (pfSense VTI / FortiGate interface-mode).
+    RouteBasedVti {
+        xfrm_iface: String,
+        if_id: u32,
+        tunnel_address: IpMatch,
+    },
+    /// Classic Policy-Based IPsec matching explicit local/remote traffic selectors.
+    PolicyBased,
+}
+
+const fn default_ike_version() -> u8 {
+    2
+}
+fn default_ike_proposals() -> String {
+    "aes256gcm16-prfsha384-ecp384".to_owned()
+}
+fn default_esp_proposals() -> String {
+    "aes256gcm16-ecp384".to_owned()
+}
+
+/// Declarative IPsec Site-to-Site (WAN-to-WAN) tunnel definition (Spec 15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IpsecTunnelConfig {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub zone: ZoneName,
+    /// Primary local WAN interface anchoring the tunnel (e.g. `eth0`).
+    pub local_wan_iface: String,
+    /// Optional backup local WAN interface for Multi-WAN IPsec failover (e.g. `eth1`).
+    #[serde(default)]
+    pub backup_wan_iface: Option<String>,
+    pub local_id: String,
+    pub remote_gateway: String,
+    pub remote_id: String,
+    pub local_subnets: Vec<IpMatch>,
+    pub remote_subnets: Vec<IpMatch>,
+    #[serde(default = "default_ike_version")]
+    pub ike_version: u8,
+    #[serde(default = "default_ike_proposals")]
+    pub ike_proposals: String,
+    #[serde(default = "default_esp_proposals")]
+    pub esp_proposals: String,
+    #[serde(default = "default_true")]
+    pub nat_traversal: bool,
+    #[serde(default = "default_true")]
+    pub mss_clamping: bool,
+    pub mode: IpsecMode,
+    pub auth: IpsecAuthMode,
+    #[serde(default)]
+    pub dpd: IpsecDpdConfig,
+}
+
+/// Top-level `[vpn]` configuration section (WireGuard + IPsec Site-to-Site in v1; OpenVPN in Phase 4).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VpnConfig {
     #[serde(default)]
     pub wireguard: Vec<WireGuardTunnelConfig>,
+    #[serde(default)]
+    pub ipsec: Vec<IpsecTunnelConfig>,
 }
 
 /// Validates `[web_ui]`, `[auth]`, and `[vpn]` against defined Security Zones.
@@ -252,6 +365,97 @@ pub fn validate_management(
             "web_ui.enabled = true with bind_policy = vpn_only, but no WireGuard tunnel with role = management is configured"
                 .to_owned(),
         );
+    }
+
+    let mut seen_ipsec_names = HashSet::new();
+    let mut seen_xfrm_ifaces = HashSet::new();
+    let mut seen_xfrm_ids = HashSet::new();
+
+    for ipsec in &vpn.ipsec {
+        if ipsec.name.trim().is_empty() {
+            errors.push("vpn.ipsec tunnel must have a non-empty name".to_owned());
+        } else if !seen_ipsec_names.insert(ipsec.name.as_str()) {
+            errors.push(format!("duplicate ipsec tunnel name `{}`", ipsec.name));
+        }
+        if !zones.contains_zone(&ipsec.zone) {
+            errors.push(format!(
+                "ipsec tunnel `{}` references unknown zone `{}`",
+                ipsec.name, ipsec.zone
+            ));
+        }
+        if ipsec.local_wan_iface.trim().is_empty() {
+            errors.push(format!(
+                "ipsec tunnel `{}` must set local_wan_iface",
+                ipsec.name
+            ));
+        }
+        if ipsec.remote_gateway.trim().is_empty() {
+            errors.push(format!(
+                "ipsec tunnel `{}` must set remote_gateway",
+                ipsec.name
+            ));
+        }
+        if ipsec.ike_version != 2 {
+            errors.push(format!(
+                "ipsec tunnel `{}` uses unsupported ike_version {} (only IKEv2 is allowed)",
+                ipsec.name, ipsec.ike_version
+            ));
+        }
+        if ipsec.local_subnets.is_empty() || ipsec.remote_subnets.is_empty() {
+            errors.push(format!(
+                "ipsec tunnel `{}` must define at least one local_subnet and remote_subnet",
+                ipsec.name
+            ));
+        }
+        if ipsec.dpd.delay_secs == 0 || ipsec.dpd.timeout_secs < ipsec.dpd.delay_secs {
+            errors.push(format!(
+                "ipsec tunnel `{}` has invalid DPD timers (delay={}s, timeout={}s)",
+                ipsec.name, ipsec.dpd.delay_secs, ipsec.dpd.timeout_secs
+            ));
+        }
+        match &ipsec.auth {
+            IpsecAuthMode::Psk { psk_path } if psk_path.trim().is_empty() => {
+                errors.push(format!(
+                    "ipsec tunnel `{}` must set non-empty auth.psk_path",
+                    ipsec.name
+                ));
+            }
+            IpsecAuthMode::Certificate {
+                local_cert_path,
+                local_key_path,
+                ca_cert_path,
+            } if local_cert_path.trim().is_empty()
+                || local_key_path.trim().is_empty()
+                || ca_cert_path.trim().is_empty() =>
+            {
+                errors.push(format!(
+                    "ipsec tunnel `{}` certificate auth requires local_cert_path, local_key_path, and ca_cert_path",
+                    ipsec.name
+                ));
+            }
+            _ => {}
+        }
+        if let IpsecMode::RouteBasedVti {
+            xfrm_iface, if_id, ..
+        } = &ipsec.mode
+        {
+            if xfrm_iface.trim().is_empty() {
+                errors.push(format!(
+                    "ipsec tunnel `{}` route_based_vti requires non-empty xfrm_iface",
+                    ipsec.name
+                ));
+            } else if !seen_xfrm_ifaces.insert(xfrm_iface.as_str()) {
+                errors.push(format!("duplicate ipsec xfrm_iface `{xfrm_iface}`"));
+            }
+            if *if_id == 0 {
+                errors.push(format!(
+                    "ipsec tunnel `{}` route_based_vti if_id must be >= 1",
+                    ipsec.name
+                ));
+            } else if !seen_xfrm_ids.insert(*if_id) {
+                errors.push(format!("duplicate ipsec xfrm if_id {if_id}"));
+            }
+        }
     }
 
     (errors, warnings)

@@ -21,8 +21,8 @@ pub use conntrack::{
 };
 pub use engine::{CompiledPolicySet, Decision, DecisionReason, Engine, RuleCounterSnapshot};
 pub use management::{
-    AuthPolicyConfig, TunnelRole, UiBindPolicy, VpnConfig, WebUiConfig, WireGuardPeerConfig,
-    WireGuardTunnelConfig,
+    AuthPolicyConfig, DpdAction, IpsecAuthMode, IpsecDpdConfig, IpsecMode, IpsecTunnelConfig,
+    TunnelRole, UiBindPolicy, VpnConfig, WebUiConfig, WireGuardPeerConfig, WireGuardTunnelConfig,
 };
 pub use nat::NatRule;
 pub use objects::{

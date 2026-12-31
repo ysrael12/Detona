@@ -17,7 +17,8 @@ use detona_core::{
 use detona_net::{list_interfaces, read_sysctl_status};
 use detona_obs::{RevisionManager, render_line_diff};
 use detona_vpn::{
-    PeerProvisionRequest, VpnProvider, WireGuardProvider, generate_x25519_keypair,
+    IpsecSiteToSiteCompiler, PeerProvisionRequest, VpnProvider, WireGuardProvider,
+    generate_ipsec_psk, generate_x25519_keypair,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -97,7 +98,7 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
             revision_id,
             revisions_dir,
         } => run_rollback(revision_id.as_deref(), &revisions_dir),
-        Commands::Vpn { action } => run_vpn(action, cli.json),
+        Commands::Vpn { action } => run_vpn(action, cli.config.as_deref(), cli.json),
         Commands::Interfaces => run_interfaces(cli.json),
         Commands::Observe { interface, bpf } => {
             let Some(engine) = load_engine(cli.config.as_deref())? else {
@@ -282,7 +283,7 @@ fn run_rollback(revision_id: Option<&str>, revisions_dir: &Path) -> Result<ExitC
     }
 }
 
-fn run_vpn(action: VpnCommands, json: bool) -> Result<ExitCode> {
+fn run_vpn(action: VpnCommands, config_path: Option<&Path>, json: bool) -> Result<ExitCode> {
     match action {
         VpnCommands::Keygen => {
             let kp = generate_x25519_keypair();
@@ -297,6 +298,51 @@ fn run_vpn(action: VpnCommands, json: bool) -> Result<ExitCode> {
             } else {
                 println!("PrivateKey = {}", kp.private_key_b64());
                 println!("PublicKey  = {}", kp.public_key_b64());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        VpnCommands::Psk => {
+            let psk = generate_ipsec_psk();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "psk_256bit_base64": psk.as_str(),
+                    }))?
+                );
+            } else {
+                println!("{}", psk.as_str());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        VpnCommands::IpsecRender => {
+            let target = config_path.unwrap_or_else(|| Path::new("configs/detona.edge.example.toml"));
+            let cfg = match FirewallConfig::from_file(target) {
+                Ok(cfg) => cfg,
+                Err(err @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
+                    eprintln!("{err}");
+                    return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
+                }
+                Err(err) => return Err(err.into()),
+            };
+            let plan = IpsecSiteToSiteCompiler::render(&cfg.vpn.ipsec);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "tunnels": cfg.vpn.ipsec.len(),
+                        "swanctl_conf": plan.swanctl_conf,
+                        "xfrm_setup_commands": plan.xfrm_setup_commands,
+                    }))?
+                );
+            } else {
+                print!("{}", plan.swanctl_conf);
+                if !plan.xfrm_setup_commands.is_empty() {
+                    println!("\n# Linux XFRM VTI setup commands:");
+                    for cmd in &plan.xfrm_setup_commands {
+                        println!("{cmd}");
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
