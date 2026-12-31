@@ -1,0 +1,281 @@
+# Catálogo de Threat Feeds, DNSBL, Bogons, JA3 e GeoIP Gratuitos — Detona Edge Firewall
+# Todos os feeds abaixo são gratuitos e não exigem API key.
+#
+# Perfis recomendados:
+#   - security_core   : baixo falso positivo; seguro para bloqueio ativo na borda
+#   - privacy_and_ads : bloqueio de ads/trackers/DoH bypass (opcional na LAN)
+#   - aggressive      : maior volume/sensibilidade; comece em modo audit (action = accept, log = true)
+
+schema_version = 1
+
+# Guardrail obrigatório (Spec 08): nunca bloquear estas redes mesmo que um feed público erre.
+[feed_guardrails]
+always_exclude = [
+  "127.0.0.0/8",
+  "::1/128",
+  "10.0.0.0/8",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "100.64.0.0/10",
+  "fc00::/7",
+  "fe80::/10",
+]
+max_download_mb = 50
+http_timeout_secs = 30
+
+# ==============================================================================
+# 1. IP / CIDR THREAT FEEDS (L3 — nftables named sets O(1))
+# ==============================================================================
+
+[[threat_feeds]]
+name = "spamhaus_drop"
+profile = "security_core"
+url = "https://www.spamhaus.org/drop/drop.txt"
+format = "plain_ip_cidr"
+direction = "both"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 50000
+
+[[threat_feeds]]
+name = "spamhaus_dropv6"
+profile = "security_core"
+url = "https://www.spamhaus.org/drop/dropv6.txt"
+format = "plain_ip_cidr"
+direction = "both"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 50000
+
+[[threat_feeds]]
+name = "firehol_level1"
+profile = "security_core"
+url = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 100000
+
+[[threat_feeds]]
+name = "abusech_feodo_c2"
+profile = "security_core"
+url = "https://feodotracker.abuse.ch/downloads/ipblocklist.txt"
+format = "plain_ip_cidr"
+direction = "both"
+refresh_interval_secs = 3600 # 1h (C2 botnets/ransomware)
+action = { type = "drop" }
+log = true
+max_entries = 50000
+
+[[threat_feeds]]
+name = "emerging_threats_compromised"
+profile = "security_core"
+url = "https://rules.emergingthreats.net/blockrules/compromised-ips.txt"
+format = "plain_ip_cidr"
+direction = "both"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 100000
+
+[[threat_feeds]]
+name = "emerging_threats_block"
+profile = "security_core"
+url = "https://rules.emergingthreats.net/fwrules/emerging-Block-IPs.txt"
+format = "plain_ip_cidr"
+direction = "both"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 100000
+
+[[threat_feeds]]
+name = "cinsscore_badguys"
+profile = "security_core"
+url = "https://cinsscore.com/list/ci-badguys.txt"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 100000
+
+[[threat_feeds]]
+name = "team_cymru_bogons_v4"
+profile = "security_core"
+url = "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv4.txt"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 86400 # 24h
+action = { type = "drop" }
+log = false
+max_entries = 50000
+
+[[threat_feeds]]
+name = "team_cymru_bogons_v6"
+profile = "security_core"
+url = "https://www.team-cymru.org/Services/Bogons/fullbogons-ipv6.txt"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 86400 # 24h
+action = { type = "drop" }
+log = false
+max_entries = 250000
+
+# ── Perfil Aggressive (iniciar em audit ou habilitar conscientemente) ─────────
+
+[[threat_feeds]]
+name = "firehol_level2"
+profile = "aggressive"
+url = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level2.netset"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 150000
+
+[[threat_feeds]]
+name = "blocklist_de_all"
+profile = "aggressive"
+url = "https://lists.blocklist.de/lists/all.txt"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 150000
+
+[[threat_feeds]]
+name = "greensnow_attackers"
+profile = "aggressive"
+url = "https://blocklist.greensnow.co/greensnow.txt"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 100000
+
+[[threat_feeds]]
+name = "tor_exit_nodes"
+profile = "aggressive"
+url = "https://check.torproject.org/torbulkexitlist"
+format = "plain_ip_cidr"
+direction = "inbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "accept" } # modo audit por padrão; altere para drop se desejar bloquear Tor na WAN
+log = true
+max_entries = 20000
+
+# ==============================================================================
+# 2. DNSBL / DOMÍNIOS MALICIOSOS & PRIVACIDADE (L7 — DNS Sinkhole & TLS SNI)
+# ==============================================================================
+
+[[threat_feeds]]
+name = "abusech_urlhaus_domains"
+profile = "security_core"
+url = "https://urlhaus.abuse.ch/downloads/hostfile/"
+format = "hosts_file"
+direction = "outbound_only"
+refresh_interval_secs = 3600 # 1h
+action = { type = "drop" }
+log = true
+max_entries = 250000
+
+[[threat_feeds]]
+name = "hagezi_tif"
+profile = "security_core"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/tif.txt"
+format = "domains"
+direction = "outbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 1000000
+
+[[threat_feeds]]
+name = "phishing_army"
+profile = "security_core"
+url = "https://phishing.army/download/phishing_army_blocklist.txt"
+format = "domains"
+direction = "outbound_only"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 250000
+
+[[threat_feeds]]
+name = "oisd_big"
+profile = "privacy_and_ads"
+url = "https://big.oisd.nl/domainswild"
+format = "domains"
+direction = "outbound_only"
+refresh_interval_secs = 86400 # 24h
+action = { type = "drop" }
+log = false
+max_entries = 500000
+
+[[threat_feeds]]
+name = "hagezi_multi_normal"
+profile = "privacy_and_ads"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/multi.txt"
+format = "domains"
+direction = "outbound_only"
+refresh_interval_secs = 86400 # 24h
+action = { type = "drop" }
+log = false
+max_entries = 600000
+
+[[threat_feeds]]
+name = "hagezi_doh_bypass"
+profile = "privacy_and_ads"
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/doh-vpn-proxy-bypass.txt"
+format = "domains"
+direction = "outbound_only"
+refresh_interval_secs = 43200 # 12h (evita bypass do DNS local por navegadores)
+action = { type = "drop" }
+log = true
+max_entries = 50000
+
+[[threat_feeds]]
+name = "stevenblack_hosts"
+profile = "privacy_and_ads"
+url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+format = "hosts_file"
+direction = "outbound_only"
+refresh_interval_secs = 86400 # 24h
+action = { type = "drop" }
+log = false
+max_entries = 250000
+
+# ==============================================================================
+# 3. TLS JA3 MALWARE FINGERPRINTS (L7 — detona-dpi)
+# ==============================================================================
+
+[[threat_feeds]]
+name = "abusech_sslbl_ja3"
+profile = "security_core"
+url = "https://sslbl.abuse.ch/blacklist/ja3_fingerprints.csv"
+format = "ja3_csv"
+direction = "both"
+refresh_interval_secs = 21600 # 6h
+action = { type = "drop" }
+log = true
+max_entries = 20000
+
+# ==============================================================================
+# 4. GEOIP GRATUITO (sem API key via IPdeny ou DB-IP Lite)
+# ==============================================================================
+
+[geoip]
+# Opção A (zero cadastro): arquivos CIDR diretos por país do IPdeny
+ipdeny_v4_template = "https://www.ipdeny.com/ipblocks/data/countries/{cc}.zone"
+ipdeny_v6_template = "https://www.ipdeny.com/ipv6/ipaddresses/blocks/{cc}.zone"
+# Opção B (offline local): DB-IP Lite (CC BY 4.0) ou MaxMind GeoLite2
+mmdb_path = "/var/lib/detona/feeds/dbip-country-lite.mmdb"
+blocked_countries_inbound = []

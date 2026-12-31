@@ -2,13 +2,24 @@
 
 pub mod cli;
 pub mod tui;
+pub mod wizard;
 
-use crate::cli::{Cli, Commands};
+use crate::cli::{Cli, Commands, VpnCommands};
 use crate::tui::InterfaceSelector;
+use crate::wizard::SetupWizard;
 use color_eyre::Result;
+use detona_backend::{EnforcementBackend, NftablesBackend, NftablesCompiler};
 use detona_capture::{observe_live, observe_pcap_file};
-use detona_core::{Action, ConfigError, Decision, Engine, FirewallConfig, PacketInfo};
+use detona_core::{
+    Action, ConfigError, Decision, Engine, FirewallConfig, IpMatch, PacketInfo, TunnelRole,
+    WireGuardTunnelConfig, ZoneName,
+};
 use detona_net::{list_interfaces, read_sysctl_status};
+use detona_obs::{RevisionManager, render_line_diff};
+use detona_vpn::{
+    PeerProvisionRequest, VpnProvider, WireGuardProvider, generate_x25519_keypair,
+};
+use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -16,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const BPF_ENV_VAR: &str = "DETONA_BPF";
 const EXIT_VALIDATION_ERROR: u8 = 3;
+const EXIT_APPLY_ERROR: u8 = 5;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -58,12 +70,34 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
     let command = cli.command.unwrap_or(Commands::Tui);
 
     match command {
+        Commands::Setup { output_dir } => run_setup(&output_dir),
         Commands::Validate { path } => {
             let target = path
                 .or(cli.config)
                 .unwrap_or_else(|| "configs/detona.edge.example.toml".into());
             run_validate(&target, cli.json)
         }
+        Commands::Apply {
+            dry_run,
+            revisions_dir,
+        } => {
+            let target = cli
+                .config
+                .unwrap_or_else(|| "configs/detona.edge.example.toml".into());
+            run_apply(&target, dry_run, &revisions_dir, cli.json)
+        }
+        Commands::Diff { revisions_dir } => {
+            let target = cli
+                .config
+                .unwrap_or_else(|| "configs/detona.edge.example.toml".into());
+            run_diff(&target, &revisions_dir)
+        }
+        Commands::Revisions { revisions_dir } => run_revisions(&revisions_dir, cli.json),
+        Commands::Rollback {
+            revision_id,
+            revisions_dir,
+        } => run_rollback(revision_id.as_deref(), &revisions_dir),
+        Commands::Vpn { action } => run_vpn(action, cli.json),
         Commands::Interfaces => run_interfaces(cli.json),
         Commands::Observe { interface, bpf } => {
             let Some(engine) = load_engine(cli.config.as_deref())? else {
@@ -100,6 +134,220 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
+fn run_setup(output_dir: &Path) -> Result<ExitCode> {
+    let interfaces = list_interfaces()?;
+    let mut terminal = ratatui::init();
+    let result = SetupWizard::new(&interfaces, output_dir.to_path_buf()).run(&mut terminal);
+    ratatui::restore();
+
+    let Some(out) = result? else {
+        println!("Setup cancelled.");
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    println!("Detona bootstrap completed successfully!");
+    println!("  Config : {}", out.config_path.display());
+    println!("  AuthDB : {} (mode 0600)", out.auth_db_path.display());
+    println!("  WG Key : {} (mode 0600)", out.wg_key_path.display());
+    println!("\n=== WireGuard Admin Client Profile (shown ONCE — private key not stored) ===");
+    println!("{}", out.peer_bundle.client_config_text);
+    println!("{}", out.peer_bundle.qr_code_unicode);
+    println!(
+        "=== MFA Recovery Codes (store offline) ===\n{}",
+        out.recovery_codes.join("  ")
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_apply(path: &Path, dry_run: bool, revisions_dir: &Path, json: bool) -> Result<ExitCode> {
+    let raw = fs::read_to_string(path)?;
+    let cfg = match FirewallConfig::from_toml_str(&raw) {
+        Ok(cfg) => cfg,
+        Err(err @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
+            eprintln!("{err}");
+            return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    if dry_run {
+        let script = NftablesCompiler::render(&cfg)?;
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "dry_run": true,
+                    "table": "inet detona",
+                    "script": script,
+                }))?
+            );
+        } else {
+            print!("{script}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut backend = NftablesBackend::new();
+    match backend.apply(&cfg) {
+        Ok(report) => {
+            let rev = RevisionManager::new(revisions_dir, 50).save_revision(&raw)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "applied": true,
+                        "revision_id": rev.id,
+                        "report": report,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Applied atomically to `table inet detona` (revision={}, policies={}, nat={}, {}ms)",
+                    rev.id,
+                    report.rules_installed,
+                    report.nat_rules_installed,
+                    report.duration_ms
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(err) => {
+            eprintln!("Apply failed: {err}");
+            Ok(ExitCode::from(EXIT_APPLY_ERROR))
+        }
+    }
+}
+
+fn run_diff(path: &Path, revisions_dir: &Path) -> Result<ExitCode> {
+    let current = fs::read_to_string(path)?;
+    let mgr = RevisionManager::new(revisions_dir, 50);
+    let Some(latest) = mgr.latest()? else {
+        println!(
+            "No previous revision found in `{}`; entire file would be new.",
+            revisions_dir.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    };
+    let previous = mgr.load_content(&latest.id)?;
+    let diff = render_line_diff(&latest.id, &previous, &path.display().to_string(), &current);
+    print!("{diff}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_revisions(revisions_dir: &Path, json: bool) -> Result<ExitCode> {
+    let mgr = RevisionManager::new(revisions_dir, 50);
+    let list = mgr.list()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&list)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if list.is_empty() {
+        println!("No revisions saved in `{}`.", revisions_dir.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+    for (i, rev) in list.iter().enumerate() {
+        println!("{:>2}. {}  ({})", i + 1, rev.id, rev.path.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_rollback(revision_id: Option<&str>, revisions_dir: &Path) -> Result<ExitCode> {
+    let mgr = RevisionManager::new(revisions_dir, 50);
+    let target_id = match revision_id {
+        Some(id) => id.to_owned(),
+        None => {
+            let list = mgr.list()?;
+            let Some(prev) = list.get(1) else {
+                eprintln!("No previous revision available to roll back to.");
+                return Ok(ExitCode::from(EXIT_APPLY_ERROR));
+            };
+            prev.id.clone()
+        }
+    };
+    let content = mgr.load_content(&target_id)?;
+    let cfg = FirewallConfig::from_toml_str(&content)?;
+    let mut backend = NftablesBackend::new();
+    match backend.apply(&cfg) {
+        Ok(report) => {
+            println!(
+                "Rolled back `table inet detona` to revision `{target_id}` ({}ms)",
+                report.duration_ms
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(err) => {
+            eprintln!("Rollback failed: {err}");
+            Ok(ExitCode::from(EXIT_APPLY_ERROR))
+        }
+    }
+}
+
+fn run_vpn(action: VpnCommands, json: bool) -> Result<ExitCode> {
+    match action {
+        VpnCommands::Keygen => {
+            let kp = generate_x25519_keypair();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "private_key": kp.private_key_b64(),
+                        "public_key": kp.public_key_b64(),
+                    }))?
+                );
+            } else {
+                println!("PrivateKey = {}", kp.private_key_b64());
+                println!("PublicKey  = {}", kp.public_key_b64());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        VpnCommands::PeerAdd {
+            name,
+            endpoint,
+            address,
+            port,
+        } => {
+            let addr: IpMatch = address.parse()?;
+            let server_keys = generate_x25519_keypair();
+            let tunnel = WireGuardTunnelConfig {
+                iface: "wg-mgmt".to_owned(),
+                role: TunnelRole::Management,
+                zone: ZoneName::new("VPN_MGMT")?,
+                listen_port: port,
+                address: addr,
+                external_endpoint: endpoint,
+                mtu: 1420,
+                dns_servers: Vec::new(),
+                private_key_path: "/var/lib/detona/secrets/wg-mgmt.key".to_owned(),
+                peers: Vec::new(),
+            };
+            let mut provider = WireGuardProvider::new();
+            provider.sync_tunnel(&tunnel, server_keys.public_key_b64().to_owned())?;
+            let bundle = provider.add_peer(
+                "wg-mgmt",
+                &PeerProvisionRequest {
+                    id: format!("peer-{}", name.replace(' ', "-")),
+                    name,
+                    client_ip: None,
+                    persistent_keepalive: Some(25),
+                },
+            )?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "peer": bundle.peer_config,
+                        "client_config": bundle.client_config_text,
+                    }))?
+                );
+            } else {
+                println!("{}", bundle.client_config_text);
+                println!("{}", bundle.qr_code_unicode);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
 fn run_validate(path: &Path, json: bool) -> Result<ExitCode> {
     match FirewallConfig::from_file(path) {
         Ok(cfg) => {
@@ -111,6 +359,9 @@ fn run_validate(path: &Path, json: bool) -> Result<ExitCode> {
                     "schema_version": cfg.schema_version,
                     "zones": cfg.zones.len(),
                     "policies": cfg.policies.len(),
+                    "nat_rules": cfg.nat.len(),
+                    "vpn_tunnels": cfg.vpn.wireguard.len(),
+                    "web_ui_enabled": cfg.web_ui.enabled,
                     "conntrack_enabled": cfg.conntrack.enabled,
                     "default_action": cfg.defaults.action,
                     "warnings": report.warnings,
@@ -118,11 +369,13 @@ fn run_validate(path: &Path, json: bool) -> Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 println!(
-                    "OK: `{}` is valid (schema v{}, {} zones, {} policies, conntrack={}, default={})",
+                    "OK: `{}` is valid (schema v{}, {} zones, {} policies, {} nat, {} wg tunnels, conntrack={}, default={})",
                     path.display(),
                     cfg.schema_version,
                     cfg.zones.len(),
                     cfg.policies.len(),
+                    cfg.nat.len(),
+                    cfg.vpn.wireguard.len(),
                     cfg.conntrack.enabled,
                     cfg.defaults.action
                 );

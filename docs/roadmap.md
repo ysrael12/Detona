@@ -30,15 +30,15 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 
 ---
 
-## Fase 2 — Enforcement Real de Borda (`nftables` + NAT + WireGuard Management + TUI Setup)
+## Fase 2 — Enforcement Real de Borda (`nftables` + NAT + WireGuard Management + TUI Setup) (Concluída)
 *Objetivo: transformar o Detona em um gateway funcional com bloqueio real, NAT, acesso administrativo via VPN WireGuard e setup guiado na TUI.*
 
-- [ ] **Módulo 06 ([Enforcement Backends](./specs/06-enforcement-backends.md)):** trait `EnforcementBackend`, implementação de `DryRunBackend` e `NftablesBackend` (tabela isolada `inet detona`, commits atômicos, named sets $O(1)$ e `NFLOG`).
-- [ ] **Módulo 07 ([NAT & Port Forwarding](./specs/07-nat-and-port-forwarding.md)):** Masquerade/SNAT (`LAN -> WAN`), DNAT/VIP (`WAN -> DMZ`), 1:1 NAT, Hairpin NAT e regra de filtro associada.
-- [ ] **Módulo 15 ([VPN WireGuard Management](./specs/15-vpn-wireguard-and-remote-access.md)):** trait `VpnProvider`, criação nativa do túnel `wg-mgmt` (zona `VPN_MGMT`), geração X25519 e provisionamento de peers com QR Code / `.conf`.
-- [ ] **Módulo 16 ([TUI Setup Wizard & Auth/MFA Base](./specs/16-web-ui-auth-mfa-and-tui-wizard.md)):** `detona setup` em `ratatui` configurando porta da Web UI, conta Admin (Argon2id), MFA TOTP (QR Code + verificação obrigatória) e WireGuard inicial + API base Axum/TLS com bind `vpn_only`.
-- [ ] **Anti-Lockout & Safe Rollback ([Módulo 13](./specs/13-observability-config-tui.md)):** versionamento de configuração + *dead-man's switch* (`detona apply --confirm-timeout 60` com revert automático).
-- [ ] **Testes de integração em Linux Network Namespaces (`netns`):** topologia automatizada `client_lan <-> detona_gw <-> server_wan` validando bloqueio real, stateful return, NAT e acesso Web UI exclusivo via `wg-mgmt`.
+- [x] **Módulo 06 ([Enforcement Backends](./specs/06-enforcement-backends.md)):** trait `EnforcementBackend`, `DryRunBackend` e `NftablesCompiler`/`NftablesBackend` (tabela isolada `table inet detona`, commits atômicos, named sets $O(1)$, contadores JSON e `NFLOG` group 10).
+- [x] **Módulo 07 ([NAT & Port Forwarding](./specs/07-nat-and-port-forwarding.md)):** `NatRule` (Masquerade, SNAT/IP Pool, PortForward/DNAT com `auto_filter_rule` + Hairpin NAT e 1:1 NAT) validado e compilado para `prerouting_nat`/`postrouting_nat`.
+- [x] **Módulo 15 ([VPN WireGuard Management](./specs/15-vpn-wireguard-and-remote-access.md)):** trait `VpnProvider`, `WireGuardProvider`, geração nativa X25519 (`x25519-dalek`), segredo `0600` e provisionamento de peers split-tunnel com `.conf` + QR Code Unicode.
+- [x] **Módulo 16 ([TUI Setup Wizard & Auth/MFA Base](./specs/16-web-ui-auth-mfa-and-tui-wizard.md)):** `detona setup` em `ratatui` (5 etapas: interfaces, porta UI `vpn_only`, Admin Argon2id, MFA TOTP RFC 6238 anti-replay + 8 recovery codes, e WireGuard `wg-mgmt`) + API base Axum com lockout e headers de segurança.
+- [x] **Anti-Lockout & Safe Rollback ([Módulo 13](./specs/13-observability-config-tui.md)):** `RevisionManager` (SHA-256 + `diff` + `revisions` + `rollback`) e `SafeApplyController` (*dead-man's switch* com rollback automático).
+- [x] **Testes de integração em Linux Network Namespaces (`netns`):** laboratório automatizado em `tests/netns/run_edge_lab.sh` (`lan <-> detona_gw <-> dmz / wan`) validando isolamento `table inet detona`, Masquerade + retorno stateful e Default Drop.
 
 **Entregável da Fase 2:** firewall de borda operacional com NAT, zonas, rollback seguro, túnel WireGuard administrativo e login Web com MFA configurado pelo TUI.
 

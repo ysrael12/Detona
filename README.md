@@ -35,16 +35,15 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 
 ---
 
-## Estado Atual (`v0.3` — Fase 1 Concluída) vs. Roadmap
+## Estado Atual (`v0.4` — Fase 2 Concluída) vs. Roadmap
 
 ### O que já funciona hoje
-- **Cargo Workspace unificado** (`detona-core`, `detona-net`, `detona-capture`, `detona-cli`) com lints estritos no workspace e **34 testes unitários** passando (`0 warnings` no Clippy).
-- **Segurança de Borda L2–L4 + Scrubbing** ([crates/detona-core/src/packet.rs](./crates/detona-core/src/packet.rs)): `PacketMeta<'a>` zero-copy com `TcpFlags`, VLAN 802.1Q, ICMPv4/v6 `(type, code)`, TTL, DSCP, MACs e detecção de `XMAS`/`NULL`/`SYN+FIN`/`SYN+RST`/`LAND`/`ZeroTtl`/`TinyFragment`.
-- **Security Zones exclusivas & Descoberta Linux nativa** ([zones.rs](./crates/detona-core/src/zones.rs), [interfaces.rs](./crates/detona-net/src/interfaces.rs)): classificação `physical`/`vlan`/`bridge`/`wireguard`/`loopback`, leitura de `ip_forward` e `rp_filter` + alerta automático para uRPF `strict` em Multi-WAN.
-- **Objects, Aliases & Schedules** ([objects.rs](./crates/detona-core/src/objects.rs)): CIDRs, ranges de IP, grupos aninhados com detecção de ciclos via DFS, serviços e janelas de horário recorrentes (inclusive cruzando meia-noite).
-- **Stateful Conntrack (`DashMap`)** ([conntrack.rs](./crates/detona-core/src/conntrack.rs)): máquina de estados TCP/UDP/ICMP, `strict_tcp`, timeouts configuráveis com `Clock` injetável, sweeper e limites por IP de origem.
-- **Policy Engine compilado com `ArcSwap`** ([engine.rs](./crates/detona-core/src/engine.rs)): políticas Zone-to-Zone, Floating Rules, Anti-Lockout, negação (`invert`), detecção de regras sombreadas, contadores `AtomicU64` e hot-reload lock-free.
-- **CLI `clap` + TUI `ratatui`** ([crates/detona-cli/](./crates/detona-cli)) e exemplo completo de gateway em [configs/detona.edge.example.toml](./configs/detona.edge.example.toml).
+- **Cargo Workspace modular em 8 crates** (`detona-core`, `detona-net`, `detona-capture`, `detona-backend`, `detona-vpn`, `detona-obs`, `detona-web`, `detona-cli`) com **44 testes unitários** passando (`0 warnings` no Clippy).
+- **Enforcement Real `nftables` + NAT** ([detona-backend](./crates/detona-backend)): compilação atômica isolada em `table inet detona` (**ADR-0002**), named sets por zona, bogons, scrubbing TCP, Masquerade, SNAT, PortForward/DNAT com `auto_filter_rule` + Hairpin NAT e 1:1 NAT, além de `detona apply --dry-run` (sem root) e laboratório real em Linux `netns` ([tests/netns/run_edge_lab.sh](./tests/netns/run_edge_lab.sh)).
+- **VPN WireGuard Nativa (`wg-mgmt`)** ([detona-vpn](./crates/detona-vpn)): `VpnProvider` extensível (pronto para OpenVPN), geração nativa X25519 (`x25519-dalek`), arquivos de chave `0600`, perfis split-tunnel `.conf` e **QR Code Unicode no terminal**.
+- **TUI Setup Wizard + Auth Argon2id + MFA TOTP + API Axum** ([detona-web](./crates/detona-web), [wizard.rs](./crates/detona-cli/src/wizard.rs)): `detona setup` em 5 etapas (interfaces, porta UI `vpn_only`, admin, MFA TOTP com anti-replay e 8 recovery codes, WireGuard), lockout anti-bruteforce e headers de segurança.
+- **Revisões & Dead-Man's Switch** ([detona-obs](./crates/detona-obs)): `detona diff`, `detona revisions`, `detona rollback` e `SafeApplyController` com reversão automática.
+- **Motor L2–L4 Stateful & Catálogo de Feeds Gratuitos**: Conntrack `DashMap`, `ArcSwap` hot-reload, [configs/detona.edge.example.toml](./configs/detona.edge.example.toml) e 21 feeds gratuitos em [configs/feeds.presets.toml](./configs/feeds.presets.toml).
 
 ### Roadmap de Evolução (Firewall de Borda)
 
@@ -52,7 +51,7 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 | :--- | :--- | :---: |
 | **Fase 0** | Cargo Workspace unificado, integração `detona` + `filters`, CLI (`clap`), config `detona.toml`, descoberta nativa Linux, separação de `log: bool` da `Action` | Concluída |
 | **Fase 1** | Interfaces/VLANs, Security Zones (`WAN`/`LAN`/`DMZ`/`VPN_MGMT`), CIDRs/Aliases/Schedules, TCP flags/scrubbing, Conntrack stateful, contadores atômicos e `ArcSwap` hot-reload | Concluída |
-| **Fase 2** | `NftablesBackend` atômico (`table inet detona`), NAT (Masquerade, SNAT, DNAT/VIP, 1:1, Hairpin), **VPN WireGuard `wg-mgmt`**, **TUI Setup Wizard (UI/Admin/MFA/WG)**, Safe Apply com rollback e testes em `netns` | Especificado |
+| **Fase 2** | `NftablesBackend` atômico (`table inet detona`), NAT (Masquerade, SNAT, DNAT/VIP, 1:1, Hairpin), **VPN WireGuard `wg-mgmt`**, **TUI Setup Wizard (UI/Admin/MFA/WG)**, Safe Apply com rollback e testes em `netns` | Concluída |
 | **Fase 3** | Threat Feeds/GeoIP ($O(1)$ sets), DoS/Port Scan auto-ban, DPI L7 inline via `NFQUEUE` (DNSBL, TLS SNI/JA3, HTTP Host), QoS (`tc`), Multi-WAN/SD-WAN, **Web UI completa** e TUI Dashboard em 6 abas | Especificado |
 | **Fase 4** | Backend eBPF/XDP (`aya`) para mitigação line-rate, **OpenVPN** (`VpnProvider`), HA (VRRP + State Sync) e RBAC multi-usuário | Futuro |
 
@@ -69,6 +68,19 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 ```bash
 # Validar configuração de gateway multi-zona (exit code 3 em caso de erro)
 cargo run -- validate configs/detona.edge.example.toml
+
+# Inspecionar ruleset atômico `table inet detona` gerado (sem root!)
+cargo run -- --config configs/detona.edge.example.toml apply --dry-run
+
+# Executar o TUI Setup Wizard (porta UI, Admin Argon2id, MFA TOTP QR, WireGuard QR)
+cargo run -- setup --output-dir ./detona-bootstrap
+
+# Gerar par de chaves X25519 ou provisionar peer WireGuard com QR Code no terminal
+cargo run -- vpn keygen
+cargo run -- vpn peer-add admin-laptop --endpoint 203.0.113.10:51820
+
+# Aplicar no kernel Linux e rodar o laboratório automatizado em Network Namespaces
+sudo ./tests/netns/run_edge_lab.sh
 
 # Listar interfaces Linux nativamente (suporta --json)
 cargo run -- interfaces

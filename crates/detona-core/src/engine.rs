@@ -2,6 +2,8 @@
 
 use crate::config::{ConfigError, FirewallConfig, SUPPORTED_SCHEMA_VERSION, ValidationReport};
 use crate::conntrack::{ConntrackConfig, LookupResult, SessionEntry, SessionTable};
+use crate::management::validate_management;
+use crate::nat::validate_nat_rules;
 use crate::objects::{CompiledAddress, CompiledObjects, CompiledService, ScheduleObject};
 use crate::packet::PacketInfo;
 use crate::rules::PolicyRule;
@@ -285,6 +287,20 @@ impl CompiledPolicySet {
         let (objects, o_errs, o_warns) = CompiledObjects::compile(&cfg.objects);
         errors.extend(o_errs);
         warnings.extend(o_warns);
+
+        let (nat_errs, nat_warns) = validate_nat_rules(
+            &cfg.nat,
+            &zones,
+            cfg.system.enable_ipv4_forwarding,
+            cfg.system.enable_ipv6_forwarding,
+        );
+        errors.extend(nat_errs);
+        warnings.extend(nat_warns);
+
+        let (mgmt_errs, mgmt_warns) =
+            validate_management(&cfg.web_ui, &cfg.auth, &cfg.vpn, &zones);
+        errors.extend(mgmt_errs);
+        warnings.extend(mgmt_warns);
 
         let mut seen_ids = HashSet::with_capacity(cfg.policies.len());
         let mut floating_rules: Vec<CompiledRule> = Vec::new();
