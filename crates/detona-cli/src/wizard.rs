@@ -419,6 +419,7 @@ impl SetupWizard {
             auth: AuthPolicyConfig::default(),
             vpn: VpnConfig {
                 wireguard: vec![wg_tunnel],
+                ipsec: Vec::new(),
             },
         };
 

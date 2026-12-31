@@ -186,6 +186,38 @@ impl NftablesCompiler {
             }
         }
 
+        // Automatic IPsec Site-to-Site (WAN-to-WAN) ingress: IKE (UDP/500), NAT-T (UDP/4500), ESP (proto 50)
+        for ipsec in config.vpn.ipsec.iter().filter(|t| t.enabled) {
+            let mut wan_ifaces = vec![ipsec.local_wan_iface.as_str()];
+            if let Some(backup) = ipsec.backup_wan_iface.as_deref() {
+                wan_ifaces.push(backup);
+            }
+            let remote_match = ipsec
+                .remote_gateway
+                .parse::<IpAddr>()
+                .map(|ip| format!("{} saddr {ip} ", ip_keyword(ip)))
+                .unwrap_or_default();
+            let udp_ports = if ipsec.nat_traversal {
+                "{ 500, 4500 }"
+            } else {
+                "500"
+            };
+            for wan in wan_ifaces {
+                writeln!(
+                    out,
+                    "        iifname \"{wan}\" {remote_match}udp dport {udp_ports} counter accept comment \"detona:ipsec_ike={}\"",
+                    ipsec.name
+                )
+                .ok();
+                writeln!(
+                    out,
+                    "        iifname \"{wan}\" {remote_match}meta l4proto esp counter accept comment \"detona:ipsec_esp={}\"",
+                    ipsec.name
+                )
+                .ok();
+            }
+        }
+
         for rule in config
             .policies
             .iter()
@@ -202,12 +234,27 @@ impl NftablesCompiler {
         }
         writeln!(out, "    }}").ok();
 
-        // 7. chain forward (Conntrack, Floating, Auto PortForward filter, Zone-to-Zone, Intra-zone)
+        // 7. chain forward (Conntrack, IPsec MSS Clamping, Floating, Auto PortForward filter, Zone-to-Zone, Intra-zone)
         writeln!(out, "    chain forward {{").ok();
         writeln!(out, "        type filter hook forward priority filter; policy {default_policy};").ok();
         if config.conntrack.enabled {
             writeln!(out, "        ct state established,related accept").ok();
             writeln!(out, "        ct state invalid counter drop").ok();
+        }
+        // Automatic TCP MSS Clamping for IPsec Site-to-Site tunnels to prevent fragmentation across WANs
+        for ipsec in config
+            .vpn
+            .ipsec
+            .iter()
+            .filter(|t| t.enabled && t.mss_clamping)
+        {
+            let zset = zone_set_name(&ipsec.zone);
+            writeln!(
+                out,
+                "        oifname @{zset} tcp flags syn tcp option maxseg size set rt mtu comment \"detona:ipsec_mss={}\"",
+                ipsec.name
+            )
+            .ok();
         }
 
         // Auto-associated filter rules for PortForward (post-DNAT internal_ip:internal_port!)
@@ -282,9 +329,17 @@ impl NftablesCompiler {
         }
         writeln!(out, "    }}").ok();
 
-        // 9. chain postrouting_nat (Masquerade, SNAT, 1:1 SNAT, Hairpin)
+        // 9. chain postrouting_nat (IPsec NAT Exemption -> Masquerade, SNAT, 1:1 SNAT, Hairpin)
         writeln!(out, "    chain postrouting_nat {{").ok();
         writeln!(out, "        type nat hook postrouting priority srcnat; policy accept;").ok();
+        if config.vpn.ipsec.iter().any(|t| t.enabled) {
+            // Crucial edge invariant: never Masquerade/SNAT traffic matching an outbound IPsec SA!
+            writeln!(
+                out,
+                "        meta ipsec exists counter accept comment \"detona:ipsec_nat_exempt\""
+            )
+            .ok();
+        }
         for nat in config.nat.iter().filter(|n| n.is_enabled()) {
             render_postrouting_nat(&mut out, nat);
         }
@@ -917,6 +972,27 @@ log = true
         assert!(script.contains("iifname @zone_VPN_MGMT tcp dport 8443 counter accept comment \"detona:web_ui\""));
         // Policy counter + NFLOG group 10
         assert!(script.contains("log group 10 prefix \"detona:id=100 \" accept comment \"detona:id=100\""));
+    }
+
+    #[test]
+    fn compiler_renders_ipsec_ike_esp_nat_exemption_and_mss_clamping() {
+        let edge = include_str!("../../../configs/detona.edge.example.toml");
+        let cfg = FirewallConfig::from_toml_str(edge).unwrap();
+        let script = NftablesCompiler::render(&cfg).unwrap();
+
+        // Primary + backup WAN allow IKE (500), NAT-T (4500), and ESP from remote gateway
+        assert!(script.contains(
+            "iifname \"eth0\" ip saddr 198.51.100.25 udp dport { 500, 4500 } counter accept comment \"detona:ipsec_ike=matriz-filial-sp\""
+        ));
+        assert!(script.contains(
+            "iifname \"eth1\" ip saddr 198.51.100.25 meta l4proto esp counter accept comment \"detona:ipsec_esp=matriz-filial-sp\""
+        ));
+        // NAT exemption before Masquerade
+        assert!(script.contains("meta ipsec exists counter accept comment \"detona:ipsec_nat_exempt\""));
+        // MSS clamping on VPN_S2S zone
+        assert!(script.contains(
+            "oifname @zone_VPN_S2S tcp flags syn tcp option maxseg size set rt mtu comment \"detona:ipsec_mss=matriz-filial-sp\""
+        ));
     }
 
     #[test]

@@ -226,8 +226,9 @@ mod tests {
             "expected zero warnings for edge example, got: {:?}",
             report.warnings
         );
-        assert_eq!(cfg.zones.len(), 4);
-        assert_eq!(cfg.policies.len(), 4);
+        assert_eq!(cfg.zones.len(), 5);
+        assert_eq!(cfg.policies.len(), 5);
+        assert_eq!(cfg.vpn.ipsec.len(), 1);
     }
 
     #[test]
