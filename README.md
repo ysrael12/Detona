@@ -2,7 +2,7 @@
 
 ![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust)
 ![Platform](https://img.shields.io/badge/Platform-Linux-blue?logo=linux)
-![Status](https://img.shields.io/badge/Status-Prototype%20%2F%20v0.1-yellow)
+![Status](https://img.shields.io/badge/Status-NGFW%20v0.5%20%E2%80%94%20Fase%203-brightgreen)
 ![Architecture](https://img.shields.io/badge/Architecture-C4%20%2B%20ADRs-purple)
 
 **Detona** é um **firewall de borda (gateway / perimeter firewall)** em **Rust** para Linux, inspirado em recursos de firewalls corporativos como **pfSense** e **FortiGate**.
@@ -35,15 +35,17 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 
 ---
 
-## Estado Atual (`v0.4` — Fase 2 Concluída) vs. Roadmap
+## Estado Atual (`v0.5` — Fase 3 Concluída) vs. Roadmap
 
 ### O que já funciona hoje
-- **Cargo Workspace modular em 8 crates** (`detona-core`, `detona-net`, `detona-capture`, `detona-backend`, `detona-vpn`, `detona-obs`, `detona-web`, `detona-cli`) com **44 testes unitários** passando (`0 warnings` no Clippy).
-- **Enforcement Real `nftables` + NAT** ([detona-backend](./crates/detona-backend)): compilação atômica isolada em `table inet detona` (**ADR-0002**), named sets por zona, bogons, scrubbing TCP, Masquerade, SNAT, PortForward/DNAT com `auto_filter_rule` + Hairpin NAT e 1:1 NAT, além de `detona apply --dry-run` (sem root) e laboratório real em Linux `netns` ([tests/netns/run_edge_lab.sh](./tests/netns/run_edge_lab.sh)).
+- **Cargo Workspace modular em 10 crates** (`detona-core`, `detona-net`, `detona-capture`, `detona-backend`, `detona-vpn`, `detona-intel`, `detona-dpi`, `detona-obs`, `detona-web`, `detona-cli`) com **67 testes unitários** passando (`0 warnings` no Clippy `-D warnings`).
+- **Threat Intelligence & DoS / Port-Scan** ([detona-intel](./crates/detona-intel)): 21 feeds gratuitos pré-configurados em [configs/feeds.presets.toml](./configs/feeds.presets.toml), agregação de CIDRs, proteção anti-lockout (`always_exclude`), `nftables` meters/`synproxy` e detector de port scan com allowlist.
+- **DPI L7, App Control & DNS/SNI Filtering** ([detona-dpi](./crates/detona-dpi)): zero `unsafe`; `DomainSuffixTrie` com wildcards, parsers DNS RFC 1035, TLS ClientHello (SNI/ALPN/JA3 MD5 com filtro GREASE), HTTP/1.x, SSH e BitTorrent + `DpiInspector` com hot-reload `ArcSwap` e `AllowAndOffload` (`ct mark`).
+- **QoS (`tc`) & Multi-WAN / SD-WAN** ([detona-net](./crates/detona-net)): compilação `tc` HTB + FQ_CoDel / CAKE DiffServ4 + marcas `nftables`; rastreamento SLA com histerese anti-flapping e PBR (`ip route`/`ip rule fwmark` + stickiness `ct mark`).
+- **Enforcement Real `nftables` + NAT** ([detona-backend](./crates/detona-backend)): compilação atômica isolada em `table inet detona` (**ADR-0002**), named sets por zona, bogons, scrubbing TCP, Masquerade, SNAT, PortForward/DNAT com `auto_filter_rule` + Hairpin NAT e 1:1 NAT, além de `detona apply --dry-run` (sem root) e laboratório em Linux `netns` ([tests/netns/run_edge_lab.sh](./tests/netns/run_edge_lab.sh)).
 - **VPN WireGuard Nativa (`wg-mgmt`)** ([detona-vpn](./crates/detona-vpn)): `VpnProvider` extensível (pronto para OpenVPN), geração nativa X25519 (`x25519-dalek`), arquivos de chave `0600`, perfis split-tunnel `.conf` e **QR Code Unicode no terminal**.
-- **TUI Setup Wizard + Auth Argon2id + MFA TOTP + API Axum** ([detona-web](./crates/detona-web), [wizard.rs](./crates/detona-cli/src/wizard.rs)): `detona setup` em 5 etapas (interfaces, porta UI `vpn_only`, admin, MFA TOTP com anti-replay e 8 recovery codes, WireGuard), lockout anti-bruteforce e headers de segurança.
-- **Revisões & Dead-Man's Switch** ([detona-obs](./crates/detona-obs)): `detona diff`, `detona revisions`, `detona rollback` e `SafeApplyController` com reversão automática.
-- **Motor L2–L4 Stateful & Catálogo de Feeds Gratuitos**: Conntrack `DashMap`, `ArcSwap` hot-reload, [configs/detona.edge.example.toml](./configs/detona.edge.example.toml) e 21 feeds gratuitos em [configs/feeds.presets.toml](./configs/feeds.presets.toml).
+- **Web UI SPA Embarcada + TUI Dashboard em 6 Abas + Observability** ([detona-web](./crates/detona-web), [detona-obs](./crates/detona-obs), [dashboard.rs](./crates/detona-cli/src/dashboard.rs)): SPA embarcada (`rust-embed`, `CSP: default-src 'self'`), Auth Argon2id + MFA TOTP, `EventPipeline` non-blocking, Syslog RFC 5424, JSONL rotativo, Prometheus `/metrics`, `detona setup` (5 etapas) e `detona dashboard` (6 abas).
+- **Motor L2–L4 Stateful & Revisões/Safe Apply**: Conntrack `DashMap`, `ArcSwap` hot-reload, `RevisionManager` (`diff`, `revisions`, `rollback`) e `SafeApplyController` (*dead-man's switch*).
 
 ### Roadmap de Evolução (Firewall de Borda)
 
@@ -52,7 +54,7 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 | **Fase 0** | Cargo Workspace unificado, integração `detona` + `filters`, CLI (`clap`), config `detona.toml`, descoberta nativa Linux, separação de `log: bool` da `Action` | Concluída |
 | **Fase 1** | Interfaces/VLANs, Security Zones (`WAN`/`LAN`/`DMZ`/`VPN_MGMT`), CIDRs/Aliases/Schedules, TCP flags/scrubbing, Conntrack stateful, contadores atômicos e `ArcSwap` hot-reload | Concluída |
 | **Fase 2** | `NftablesBackend` atômico (`table inet detona`), NAT (Masquerade, SNAT, DNAT/VIP, 1:1, Hairpin), **VPN WireGuard `wg-mgmt`**, **TUI Setup Wizard (UI/Admin/MFA/WG)**, Safe Apply com rollback e testes em `netns` | Concluída |
-| **Fase 3** | Threat Feeds/GeoIP ($O(1)$ sets), DoS/Port Scan auto-ban, DPI L7 inline via `NFQUEUE` (DNSBL, TLS SNI/JA3, HTTP Host), QoS (`tc`), Multi-WAN/SD-WAN, **Web UI completa** e TUI Dashboard em 6 abas | Especificado |
+| **Fase 3** | Threat Feeds/GeoIP ($O(1)$ sets), DoS/Port Scan auto-ban, DPI L7 inline (DNSBL, TLS SNI/JA3, HTTP Host), QoS (`tc`), Multi-WAN/SD-WAN, **Web UI SPA embarcada (`rust-embed`)**, Prometheus `/metrics`, Syslog RFC 5424 e TUI Dashboard em 6 abas | Concluída |
 | **Fase 4** | Backend eBPF/XDP (`aya`) para mitigação line-rate, **OpenVPN** (`VpnProvider`), HA (VRRP + State Sync) e RBAC multi-usuário | Futuro |
 
 ---
@@ -81,6 +83,18 @@ cargo run -- vpn peer-add admin-laptop --endpoint 203.0.113.10:51820
 
 # Aplicar no kernel Linux e rodar o laboratório automatizado em Network Namespaces
 sudo ./tests/netns/run_edge_lab.sh
+
+# Abrir o TUI Edge Dashboard em 6 abas (Overview, Traffic, Policies, Sessions, Security, Capture)
+cargo run -- --config configs/detona.edge.example.toml dashboard
+
+# Listar os 21 feeds gratuitos de Threat Intelligence (ou filtrar por perfil)
+cargo run -- feeds list --profile security_core
+
+# Testar o motor DPI / DomainSuffixTrie contra domínios e wildcards
+cargo run -- dpi test --domain track.ads.example.com
+
+# Subir a Web UI SPA embarcada + Prometheus /metrics (modo dev local 127.0.0.1)
+cargo run -- --config configs/detona.edge.example.toml web serve --allow-local-dev --port 8443
 
 # Listar interfaces Linux nativamente (suporta --json)
 cargo run -- interfaces
@@ -131,14 +145,23 @@ Toda a engenharia de borda do projeto está documentada em `docs/`:
 
 ```text
 Detona/
-├── Cargo.toml                   # Workspace unificado (lints + workspace deps)
+├── Cargo.toml                   # Workspace unificado (10 crates, lints + workspace deps)
 ├── configs/
-│   └── detona.example.toml      # Configuração declarativa de exemplo (schema v1)
+│   ├── detona.example.toml      # Configuração minimalista (schema v1)
+│   ├── detona.edge.example.toml # Gateway de borda multi-zona (WAN/LAN/DMZ/VPN_MGMT)
+│   └── feeds.presets.toml       # Catálogo com 21 feeds gratuitos (IP/CIDR, DNSBL, JA3, GeoIP)
 ├── crates/
-│   ├── detona-core/             # Tipos validados, dissector L2-L4, rules, engine e config TOML
-│   ├── detona-net/              # Descoberta nativa Linux (/sys/class/net + getifaddrs)
+│   ├── detona-core/             # Tipos validados, zones, objects, dissector L2-L4, conntrack e engine
+│   ├── detona-net/              # Descoberta nativa Linux, QoS (`tc` HTB/FQ_CoDel/CAKE) e Multi-WAN/SD-WAN
 │   ├── detona-capture/          # Captura live libpcap e replay offline .pcap
-│   └── detona-cli/              # Binário `detona` (CLI clap + TUI ratatui)
+│   ├── detona-backend/          # `NftablesBackend` atômico isolado em `table inet detona` + NAT
+│   ├── detona-vpn/              # WireGuard nativo (X25519 + `.conf` + QR Code) via `VpnProvider`
+│   ├── detona-intel/            # Threat Feeds (CIDR aggregation + anti-lockout) e DoS / Port Scan
+│   ├── detona-dpi/              # DPI L7 zero-`unsafe` (DNS, TLS SNI/ALPN/JA3, HTTP, SSH, BitTorrent)
+│   ├── detona-obs/              # EventPipeline, Syslog RFC 5424, JSONL rotativo, Prometheus `/metrics`, Safe Apply
+│   ├── detona-web/              # Axum 0.8 + Web UI SPA embarcada (`rust-embed`) + Argon2id + MFA TOTP
+│   └── detona-cli/              # Binário `detona` (CLI clap + TUI Setup Wizard + TUI Dashboard 6 abas)
+├── tests/netns/                 # Laboratório de integração Linux Network Namespaces
 └── docs/
     ├── architecture.md          # Visão geral e fluxo de pacotes de borda
     ├── roadmap.md               # Fases 0 a 4
