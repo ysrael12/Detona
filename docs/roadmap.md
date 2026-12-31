@@ -17,14 +17,14 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 
 ---
 
-## Fase 1 — Motor de Borda L2–L4 & Stateful Inspection
+## Fase 1 — Motor de Borda L2–L4 & Stateful Inspection (Concluída)
 *Objetivo: preparar o core para segmentação por zonas, sub-redes e inspeção com estado.*
 
-- [ ] **Módulo 01 ([Interfaces & Zones](./specs/01-interfaces-and-zones.md)):** descoberta de interfaces/VLANs, atribuição a zonas (`WAN`, `LAN`, `DMZ`, `MGMT`), verificação de `ip_forward` e uRPF.
-- [ ] **Módulo 02 ([Objects, Aliases & Schedules](./specs/02-objects-aliases-schedules.md)):** suporte a CIDR (`ipnet`), ranges de IP, grupos sem ciclos, serviços e schedules por horário.
-- [ ] **Módulo 03 ([Packet Dissector](./specs/03-packet-dissector.md)):** extrair TCP flags, ICMP type/code, VLAN 802.1Q, TTL, fragmentação, direção e slice L7 zero-copy + detecção de pacotes anômalos (`XMAS`, `NULL`, `SYN+FIN`).
-- [ ] **Módulo 04 ([Conntrack](./specs/04-conntrack-stateful.md)):** tabela de estados concorrente (`DashMap`) com máquina de estados TCP/UDP/ICMP, timeouts e limites por IP de origem.
-- [ ] **Módulo 05 ([Policy Engine](./specs/05-policy-engine.md)):** políticas `src_zone -> dst_zone`, floating rules, contadores atômicos de hits/bytes e hot-reload lock-free via `arc-swap`.
+- [x] **Módulo 01 ([Interfaces & Zones](./specs/01-interfaces-and-zones.md)):** descoberta de interfaces com classificação (`physical`/`vlan`/`bridge`/`wireguard`/`loopback`), `ZoneRegistry` exclusivo (ADR-0006), leitura de `ip_forward` e `rp_filter` + alerta uRPF Multi-WAN.
+- [x] **Módulo 02 ([Objects, Aliases & Schedules](./specs/02-objects-aliases-schedules.md)):** `AddressObject` (CIDR, Range, Group com detecção de ciclos via DFS, FQDN/GeoIP/InterfaceNet), `ServiceObject` e `ScheduleObject` (recorrente com virada de meia-noite e pontual).
+- [x] **Módulo 03 ([Packet Dissector](./specs/03-packet-dissector.md)):** `TcpFlags` (`bitflags`), ICMPv4/v6 `(type, code)`, VLAN 802.1Q, TTL, DSCP, fragmentação, MACs, `PacketMeta<'a>` zero-copy e scrubbing de anomalias (`XMAS`, `NULL`, `SYN+FIN`, `SYN+RST`, `LAND`, `ZeroTtl`, `TinyFragment`).
+- [x] **Módulo 04 ([Conntrack](./specs/04-conntrack-stateful.md)):** `SessionTable` concorrente (`DashMap`) com máquina de estados TCP/UDP/ICMP, `strict_tcp`, timeouts configuráveis com `Clock` injetável, sweeper e limites global + por IP de origem.
+- [x] **Módulo 05 ([Policy Engine](./specs/05-policy-engine.md)):** `CompiledPolicySet` com políticas `src_zone -> dst_zone`, Floating Rules, Anti-Lockout, negação (`MatchList`), detecção de regras sombreadas, `RuleCounters` (`AtomicU64`) e hot-reload lock-free via `ArcSwap`.
 
 **Entregável da Fase 1:** motor stateful zone-to-zone validado por bateria de testes unitários e `.pcap` de tráfego real.
 

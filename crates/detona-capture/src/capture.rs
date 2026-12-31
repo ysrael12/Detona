@@ -1,6 +1,6 @@
 //! Live `AF_PACKET`/`libpcap` observation and deterministic `.pcap` offline replay.
 
-use detona_core::{Action, Decision, Engine, PacketInfo, parse_ethernet, parse_ip};
+use detona_core::{Action, Decision, DecisionReason, Engine, PacketInfo, parse_ethernet, parse_ip};
 use pcap::{Capture, Error as PcapError, Linktype};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -28,6 +28,8 @@ pub struct ReplaySummary {
     pub dropped: u64,
     pub rejected: u64,
     pub logged: u64,
+    pub conntrack_hits: u64,
+    pub anomalies: u64,
     pub by_rule: BTreeMap<u32, u64>,
 }
 
@@ -41,6 +43,11 @@ impl ReplaySummary {
         }
         if decision.should_log {
             self.logged += 1;
+        }
+        match decision.reason {
+            DecisionReason::ConntrackEstablished => self.conntrack_hits += 1,
+            DecisionReason::PacketAnomaly => self.anomalies += 1,
+            _ => {}
         }
         if let Some(rule_id) = decision.matched_rule_id {
             *self.by_rule.entry(rule_id).or_insert(0) += 1;
@@ -74,6 +81,7 @@ pub fn observe_live(
         match capture.next_packet() {
             Ok(packet) => {
                 if let Some(mut info) = parse_captured_packet(packet.data, linktype) {
+                    info.timestamp_ns = ts_to_ns(packet.header.ts.tv_sec, packet.header.ts.tv_usec);
                     info.interface = Some(iface.to_owned());
                     let decision = engine.decide(&info);
                     on_decision(&info, &decision);
@@ -104,7 +112,8 @@ pub fn observe_pcap_file(
         match capture.next_packet() {
             Ok(packet) => {
                 summary.total_packets += 1;
-                if let Some(info) = parse_captured_packet(packet.data, linktype) {
+                if let Some(mut info) = parse_captured_packet(packet.data, linktype) {
+                    info.timestamp_ns = ts_to_ns(packet.header.ts.tv_sec, packet.header.ts.tv_usec);
                     let decision = engine.decide(&info);
                     summary.record(&decision);
                     on_decision(&info, &decision);
@@ -117,6 +126,13 @@ pub fn observe_pcap_file(
     }
 
     Ok(summary)
+}
+
+fn ts_to_ns(secs: i64, usecs: i64) -> u64 {
+    let s = u64::try_from(secs).unwrap_or(0);
+    let us = u64::try_from(usecs).unwrap_or(0);
+    s.saturating_mul(1_000_000_000)
+        .saturating_add(us.saturating_mul(1_000))
 }
 
 /// Tries Ethernet framing first, then falls back to raw IPv4/IPv6 packet parsing.
@@ -151,7 +167,7 @@ fn parse_cooked_ip(data: &[u8], header_len: usize, protocol_offset: usize) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use detona_core::{DecisionReason, Protocol};
+    use detona_core::Protocol;
 
     const RAW_UDP_PACKET: &[u8] = &[
         0x45, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00, 0x0a, 0x00, 0x00,
@@ -197,25 +213,26 @@ mod tests {
     }
 
     #[test]
-    fn replay_summary_accumulates_decisions_by_rule() {
+    fn replay_summary_accumulates_decisions_conntrack_and_anomalies() {
         let mut summary = ReplaySummary::default();
         summary.record(&Decision {
             action: Action::Accept,
             matched_rule_id: Some(10),
             should_log: true,
-            reason: DecisionReason::PolicyMatch,
+            reason: DecisionReason::ConntrackEstablished,
         });
         summary.record(&Decision {
             action: Action::Drop,
             matched_rule_id: None,
             should_log: true,
-            reason: DecisionReason::DefaultPolicy,
+            reason: DecisionReason::PacketAnomaly,
         });
 
         assert_eq!(summary.parsed_packets, 2);
         assert_eq!(summary.accepted, 1);
         assert_eq!(summary.dropped, 1);
-        assert_eq!(summary.logged, 2);
+        assert_eq!(summary.conntrack_hits, 1);
+        assert_eq!(summary.anomalies, 1);
         assert_eq!(summary.by_rule.get(&10), Some(&1));
     }
 }

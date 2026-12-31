@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+arc-swap.workspace = true
+bitflags.workspace = true
+chrono.workspace = true
+dashmap.workspace = true
 etherparse.workspace = true
 ipnet.workspace = true
 serde.workspace = true

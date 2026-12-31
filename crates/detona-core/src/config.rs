@@ -1,9 +1,12 @@
-//! Declarative TOML configuration loading and semantic validation (Spec 00).
+//! Declarative TOML configuration loading and semantic validation (Spec 00 / 01 / 02 / 05).
 
-use crate::rules::Rule;
+use crate::conntrack::ConntrackConfig;
+use crate::engine::CompiledPolicySet;
+use crate::objects::ObjectsConfig;
+use crate::rules::PolicyRule;
 use crate::types::{Action, PortRange, Protocol};
+use crate::zones::SecurityZoneConfig;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use thiserror::Error;
@@ -39,12 +42,47 @@ fn format_issues(issues: &[String]) -> String {
         .join("\n")
 }
 
+/// Non-fatal diagnostic warnings returned by [`FirewallConfig::validate_with_warnings`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct ValidationReport {
+    pub warnings: Vec<String>,
+}
+
 const fn default_drop_action() -> Action {
     Action::Drop
 }
 
 const fn default_true() -> bool {
     true
+}
+
+fn default_anti_lockout_ports() -> Vec<u16> {
+    vec![22]
+}
+
+/// Host-level edge gateway settings (Spec 01 / 03 / ADR-0005).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemConfig {
+    #[serde(default)]
+    pub enable_ipv4_forwarding: bool,
+    #[serde(default)]
+    pub enable_ipv6_forwarding: bool,
+    #[serde(default = "default_true")]
+    pub drop_anomalies: bool,
+    #[serde(default = "default_anti_lockout_ports")]
+    pub anti_lockout_ports: Vec<u16>,
+}
+
+impl Default for SystemConfig {
+    fn default() -> Self {
+        Self {
+            enable_ipv4_forwarding: false,
+            enable_ipv6_forwarding: false,
+            drop_anomalies: true,
+            anti_lockout_ports: default_anti_lockout_ports(),
+        }
+    }
 }
 
 /// Default fallback policy settings.
@@ -72,9 +110,17 @@ impl Default for DefaultsConfig {
 pub struct FirewallConfig {
     pub schema_version: u32,
     #[serde(default)]
+    pub system: SystemConfig,
+    #[serde(default)]
     pub defaults: DefaultsConfig,
     #[serde(default)]
-    pub rules: Vec<Rule>,
+    pub zones: Vec<SecurityZoneConfig>,
+    #[serde(default)]
+    pub objects: ObjectsConfig,
+    #[serde(default)]
+    pub conntrack: ConntrackConfig,
+    #[serde(default, alias = "rules")]
+    pub policies: Vec<PolicyRule>,
 }
 
 impl FirewallConfig {
@@ -106,85 +152,41 @@ impl FirewallConfig {
     /// Builds a built-in safe example configuration (default drop, allow TCP 22 & 443).
     #[must_use]
     pub fn built_in_example() -> Self {
+        let mut ssh = PolicyRule::minimal(10, "Allow SSH", Action::Accept);
+        ssh.log = true;
+        ssh.protocol = Some(Protocol::Tcp);
+        ssh.destination_port = Some(PortRange::single(22));
+
+        let mut https = PolicyRule::minimal(20, "Allow HTTPS", Action::Accept);
+        https.protocol = Some(Protocol::Tcp);
+        https.destination_port = Some(PortRange::single(443));
+
         Self {
             schema_version: SUPPORTED_SCHEMA_VERSION,
+            system: SystemConfig::default(),
             defaults: DefaultsConfig::default(),
-            rules: vec![
-                Rule {
-                    id: 10,
-                    name: "Allow SSH".to_owned(),
-                    enabled: true,
-                    action: Action::Accept,
-                    log: true,
-                    protocol: Some(Protocol::Tcp),
-                    origin_port: None,
-                    destination_port: Some(PortRange::single(22)),
-                    origin_ip: None,
-                    destination_ip: None,
-                    interface: None,
-                },
-                Rule {
-                    id: 20,
-                    name: "Allow HTTPS".to_owned(),
-                    enabled: true,
-                    action: Action::Accept,
-                    log: false,
-                    protocol: Some(Protocol::Tcp),
-                    origin_port: None,
-                    destination_port: Some(PortRange::single(443)),
-                    origin_ip: None,
-                    destination_ip: None,
-                    interface: None,
-                },
-            ],
+            zones: Vec::new(),
+            objects: ObjectsConfig::default(),
+            conntrack: ConntrackConfig::default(),
+            policies: vec![ssh, https],
         }
     }
 
-    /// Runs semantic checks across the configuration.
+    /// Runs semantic checks across the configuration, discarding warnings.
     ///
     /// # Errors
     /// Returns [`ConfigError::Validation`] listing every detected semantic issue.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let mut issues = Vec::new();
+        self.validate_with_warnings().map(|_| ())
+    }
 
-        if self.schema_version != SUPPORTED_SCHEMA_VERSION {
-            issues.push(format!(
-                "unsupported schema_version {} (expected {SUPPORTED_SCHEMA_VERSION})",
-                self.schema_version
-            ));
-        }
-
-        let mut seen_ids = HashSet::with_capacity(self.rules.len());
-        for rule in &self.rules {
-            if !seen_ids.insert(rule.id) {
-                issues.push(format!("duplicate rule id {}", rule.id));
-            }
-            if rule.name.trim().is_empty() {
-                issues.push(format!("rule id {} must have a non-empty name", rule.id));
-            }
-            if matches!(rule.protocol, Some(Protocol::Icmp))
-                && (rule.origin_port.is_some() || rule.destination_port.is_some())
-            {
-                issues.push(format!(
-                    "rule id {} ({}) specifies ports with protocol = icmp",
-                    rule.id, rule.name
-                ));
-            }
-            if let Some(iface) = &rule.interface
-                && iface.trim().is_empty()
-            {
-                issues.push(format!(
-                    "rule id {} ({}) specifies an empty interface name",
-                    rule.id, rule.name
-                ));
-            }
-        }
-
-        if issues.is_empty() {
-            Ok(())
-        } else {
-            Err(ConfigError::Validation(issues))
-        }
+    /// Runs full semantic compilation and returns non-fatal warnings (e.g. shadowed rules, uRPF).
+    ///
+    /// # Errors
+    /// Returns [`ConfigError::Validation`] listing every detected semantic issue.
+    pub fn validate_with_warnings(&self) -> Result<ValidationReport, ConfigError> {
+        let (_, report) = CompiledPolicySet::compile(self)?;
+        Ok(report)
     }
 }
 
@@ -197,7 +199,21 @@ mod tests {
         let example = include_str!("../../../configs/detona.example.toml");
         let cfg = FirewallConfig::from_toml_str(example).expect("example config must be valid");
         assert_eq!(cfg.schema_version, 1);
-        assert_eq!(cfg.rules.len(), 4);
+        assert_eq!(cfg.policies.len(), 4);
+    }
+
+    #[test]
+    fn loads_edge_example_toml_with_zero_warnings() {
+        let edge = include_str!("../../../configs/detona.edge.example.toml");
+        let cfg = FirewallConfig::from_toml_str(edge).expect("edge example config must be valid");
+        let report = cfg.validate_with_warnings().unwrap();
+        assert!(
+            report.warnings.is_empty(),
+            "expected zero warnings for edge example, got: {:?}",
+            report.warnings
+        );
+        assert_eq!(cfg.zones.len(), 4);
+        assert_eq!(cfg.policies.len(), 4);
     }
 
     #[test]
@@ -212,14 +228,14 @@ mod tests {
         let raw = r#"
 schema_version = 1
 
-[[rules]]
+[[policies]]
 id = 10
 name = "First"
 action = { type = "accept" }
 protocol = "icmp"
 destination_port = { start = 80, end = 80 }
 
-[[rules]]
+[[policies]]
 id = 10
 name = "   "
 action = { type = "drop" }
@@ -234,11 +250,34 @@ action = { type = "drop" }
     }
 
     #[test]
+    fn rejects_unknown_zone_and_object_references() {
+        let raw = r#"
+schema_version = 1
+
+[[policies]]
+id = 1
+name = "Broken refs"
+src_zone = "NO_SUCH_ZONE"
+src_addr = { items = ["missing_alias"] }
+services = { items = ["missing_svc"] }
+schedule = "missing_sched"
+action = { type = "accept" }
+"#;
+        let err = FirewallConfig::from_toml_str(raw).unwrap_err();
+        match err {
+            ConfigError::Validation(issues) => {
+                assert_eq!(issues.len(), 4, "unexpected issues: {issues:?}");
+            }
+            other => panic!("expected validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn rejects_inverted_port_range_during_deserialization() {
         let raw = r#"
 schema_version = 1
 
-[[rules]]
+[[policies]]
 id = 1
 name = "Bad range"
 action = { type = "accept" }

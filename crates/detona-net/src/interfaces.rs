@@ -1,9 +1,10 @@
-//! Native Linux network interface discovery via `/sys/class/net` and `getifaddrs(3)`.
+//! Native Linux network interface discovery via `/sys/class/net`, `/proc/sys/net`, and `getifaddrs(3)`.
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
+use std::fmt;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -25,17 +26,65 @@ pub enum NetError {
     GetIfAddrs(#[source] std::io::Error),
 }
 
+/// High-level classification of a Linux network interface (Spec 01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceKind {
+    Physical,
+    Vlan,
+    Bridge,
+    WireGuard,
+    Loopback,
+    Other,
+}
+
+impl fmt::Display for InterfaceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = match self {
+            Self::Physical => "physical",
+            Self::Vlan => "vlan",
+            Self::Bridge => "bridge",
+            Self::WireGuard => "wireguard",
+            Self::Loopback => "loopback",
+            Self::Other => "other",
+        };
+        f.write_str(s)
+    }
+}
+
+/// Host-level Linux forwarding sysctl snapshot (Spec 01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysctlStatus {
+    pub ipv4_forwarding: Option<bool>,
+    pub ipv6_forwarding: Option<bool>,
+}
+
+/// Reads current IPv4 and IPv6 forwarding flags from `/proc/sys/net`.
+#[must_use]
+pub fn read_sysctl_status() -> SysctlStatus {
+    let ipv4_forwarding =
+        read_trimmed(Path::new("/proc/sys/net/ipv4/ip_forward")).map(|v| v == "1");
+    let ipv6_forwarding =
+        read_trimmed(Path::new("/proc/sys/net/ipv6/conf/all/forwarding")).map(|v| v == "1");
+    SysctlStatus {
+        ipv4_forwarding,
+        ipv6_forwarding,
+    }
+}
+
 /// Snapshot of a Linux network interface discovered without external CLI binaries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkInterface {
     pub index: u32,
     pub name: String,
+    pub kind: InterfaceKind,
     pub mac: Option<String>,
     pub ipv4: Vec<Ipv4Net>,
     pub ipv6: Vec<Ipv6Net>,
     pub mtu: Option<u32>,
     pub is_up: bool,
     pub is_loopback: bool,
+    pub rp_filter: Option<u8>,
 }
 
 /// Lists all network interfaces present on the Linux host, sorted by interface index.
@@ -64,7 +113,8 @@ pub fn list_interfaces() -> Result<Vec<NetworkInterface>, NetError> {
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(0);
         let mtu = read_trimmed(&iface_dir.join("mtu")).and_then(|v| v.parse::<u32>().ok());
-        let mac = read_trimmed(&iface_dir.join("address")).filter(|addr| addr != "00:00:00:00:00:00");
+        let mac =
+            read_trimmed(&iface_dir.join("address")).filter(|addr| addr != "00:00:00:00:00:00");
         let flags = read_trimmed(&iface_dir.join("flags"))
             .and_then(|hex| u32::from_str_radix(hex.trim_start_matches("0x"), 16).ok())
             .unwrap_or(0);
@@ -72,6 +122,10 @@ pub fn list_interfaces() -> Result<Vec<NetworkInterface>, NetError> {
 
         let is_loopback = (flags & (libc::IFF_LOOPBACK as u32)) != 0;
         let is_up = operstate == "up" || (is_loopback && (flags & (libc::IFF_UP as u32)) != 0);
+        let kind = detect_kind(&iface_dir, &name, is_loopback);
+        let rp_filter =
+            read_trimmed(Path::new(&format!("/proc/sys/net/ipv4/conf/{name}/rp_filter")))
+                .and_then(|v| v.parse::<u8>().ok());
 
         let (ipv4, ipv6) = addrs_by_iface
             .get(&name)
@@ -81,17 +135,47 @@ pub fn list_interfaces() -> Result<Vec<NetworkInterface>, NetError> {
         interfaces.push(NetworkInterface {
             index,
             name,
+            kind,
             mac,
             ipv4,
             ipv6,
             mtu,
             is_up,
             is_loopback,
+            rp_filter,
         });
     }
 
     interfaces.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.name.cmp(&b.name)));
     Ok(interfaces)
+}
+
+fn detect_kind(iface_dir: &Path, name: &str, is_loopback: bool) -> InterfaceKind {
+    if is_loopback {
+        return InterfaceKind::Loopback;
+    }
+    if iface_dir.join("bridge").is_dir() {
+        return InterfaceKind::Bridge;
+    }
+    if let Some(uevent) = read_trimmed(&iface_dir.join("uevent")) {
+        for line in uevent.lines() {
+            if let Some(devtype) = line.strip_prefix("DEVTYPE=") {
+                match devtype {
+                    "vlan" => return InterfaceKind::Vlan,
+                    "bridge" => return InterfaceKind::Bridge,
+                    "wireguard" => return InterfaceKind::WireGuard,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if Path::new(&format!("/proc/net/vlan/{name}")).exists() {
+        return InterfaceKind::Vlan;
+    }
+    if iface_dir.join("device").exists() {
+        return InterfaceKind::Physical;
+    }
+    InterfaceKind::Other
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -198,9 +282,16 @@ mod tests {
     #[test]
     fn discovers_at_least_loopback_interface_on_linux() {
         let interfaces = list_interfaces().expect("sysfs + getifaddrs should succeed on Linux");
-        assert!(
-            interfaces.iter().any(|iface| iface.is_loopback),
-            "expected at least a loopback interface, got: {interfaces:?}"
-        );
+        let lo = interfaces
+            .iter()
+            .find(|iface| iface.is_loopback)
+            .expect("expected loopback interface");
+        assert_eq!(lo.kind, InterfaceKind::Loopback);
+    }
+
+    #[test]
+    fn reads_host_sysctl_forwarding_without_error() {
+        let status = read_sysctl_status();
+        assert!(status.ipv4_forwarding.is_some());
     }
 }

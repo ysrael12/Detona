@@ -35,21 +35,23 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 
 ---
 
-## Estado Atual (`v0.2` — Fase 0 Concluída) vs. Roadmap
+## Estado Atual (`v0.3` — Fase 1 Concluída) vs. Roadmap
 
 ### O que já funciona hoje
-- **Cargo Workspace unificado** (`detona-core`, `detona-net`, `detona-capture`, `detona-cli`) com lints estritos no workspace e 27 testes unitários passando.
-- **Descoberta nativa de interfaces Linux** via `/sys/class/net` + `getifaddrs(3)` ([crates/detona-net/src/interfaces.rs](./crates/detona-net/src/interfaces.rs)) exibindo estado `UP/DOWN`, MTU, MAC e endereços IPv4/IPv6 (sem depender de `ip` ou `tcpdump`).
-- **Configuração declarativa TOML + Validador Semântico** ([configs/detona.example.toml](./configs/detona.example.toml), [crates/detona-core/src/config.rs](./crates/detona-core/src/config.rs)): `schema_version`, IDs únicos, `PortRange` validado, CIDRs (`ipnet`), `deny_unknown_fields` e exit code `3`.
-- **Motor de decisão com `Action` e `log: bool` ortogonais** ([crates/detona-core/src/engine.rs](./crates/detona-core/src/engine.rs)): `Accept`, `Drop`, `Reject { mode }` retornando `Decision { action, matched_rule_id, should_log, reason }`.
-- **CLI `clap` + TUI `ratatui` unificadas** ([crates/detona-cli/](./crates/detona-cli)): `validate`, `interfaces`, `observe` (live dry-run com BPF), `replay --pcap` (com `--json`) e `tui`.
+- **Cargo Workspace unificado** (`detona-core`, `detona-net`, `detona-capture`, `detona-cli`) com lints estritos no workspace e **34 testes unitários** passando (`0 warnings` no Clippy).
+- **Segurança de Borda L2–L4 + Scrubbing** ([crates/detona-core/src/packet.rs](./crates/detona-core/src/packet.rs)): `PacketMeta<'a>` zero-copy com `TcpFlags`, VLAN 802.1Q, ICMPv4/v6 `(type, code)`, TTL, DSCP, MACs e detecção de `XMAS`/`NULL`/`SYN+FIN`/`SYN+RST`/`LAND`/`ZeroTtl`/`TinyFragment`.
+- **Security Zones exclusivas & Descoberta Linux nativa** ([zones.rs](./crates/detona-core/src/zones.rs), [interfaces.rs](./crates/detona-net/src/interfaces.rs)): classificação `physical`/`vlan`/`bridge`/`wireguard`/`loopback`, leitura de `ip_forward` e `rp_filter` + alerta automático para uRPF `strict` em Multi-WAN.
+- **Objects, Aliases & Schedules** ([objects.rs](./crates/detona-core/src/objects.rs)): CIDRs, ranges de IP, grupos aninhados com detecção de ciclos via DFS, serviços e janelas de horário recorrentes (inclusive cruzando meia-noite).
+- **Stateful Conntrack (`DashMap`)** ([conntrack.rs](./crates/detona-core/src/conntrack.rs)): máquina de estados TCP/UDP/ICMP, `strict_tcp`, timeouts configuráveis com `Clock` injetável, sweeper e limites por IP de origem.
+- **Policy Engine compilado com `ArcSwap`** ([engine.rs](./crates/detona-core/src/engine.rs)): políticas Zone-to-Zone, Floating Rules, Anti-Lockout, negação (`invert`), detecção de regras sombreadas, contadores `AtomicU64` e hot-reload lock-free.
+- **CLI `clap` + TUI `ratatui`** ([crates/detona-cli/](./crates/detona-cli)) e exemplo completo de gateway em [configs/detona.edge.example.toml](./configs/detona.edge.example.toml).
 
 ### Roadmap de Evolução (Firewall de Borda)
 
 | Fase | Escopo Principal | Status |
 | :--- | :--- | :---: |
 | **Fase 0** | Cargo Workspace unificado, integração `detona` + `filters`, CLI (`clap`), config `detona.toml`, descoberta nativa Linux, separação de `log: bool` da `Action` | Concluída |
-| **Fase 1** | Interfaces/VLANs via Netlink, Security Zones (`WAN`/`LAN`/`DMZ`/`MGMT`), CIDRs/Aliases/Schedules, TCP flags/scrubbing, Conntrack stateful, `ArcSwap` hot-reload | Especificado |
+| **Fase 1** | Interfaces/VLANs, Security Zones (`WAN`/`LAN`/`DMZ`/`VPN_MGMT`), CIDRs/Aliases/Schedules, TCP flags/scrubbing, Conntrack stateful, contadores atômicos e `ArcSwap` hot-reload | Concluída |
 | **Fase 2** | `NftablesBackend` atômico (`table inet detona`), NAT (Masquerade, SNAT, DNAT/VIP, 1:1, Hairpin), **VPN WireGuard `wg-mgmt`**, **TUI Setup Wizard (UI/Admin/MFA/WG)**, Safe Apply com rollback e testes em `netns` | Especificado |
 | **Fase 3** | Threat Feeds/GeoIP ($O(1)$ sets), DoS/Port Scan auto-ban, DPI L7 inline via `NFQUEUE` (DNSBL, TLS SNI/JA3, HTTP Host), QoS (`tc`), Multi-WAN/SD-WAN, **Web UI completa** e TUI Dashboard em 6 abas | Especificado |
 | **Fase 4** | Backend eBPF/XDP (`aya`) para mitigação line-rate, **OpenVPN** (`VpnProvider`), HA (VRRP + State Sync) e RBAC multi-usuário | Futuro |
@@ -65,8 +67,8 @@ A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo d
 
 ### Comandos Principais
 ```bash
-# Validar configuração declarativa (exit code 3 em caso de erro)
-cargo run -- validate configs/detona.example.toml
+# Validar configuração de gateway multi-zona (exit code 3 em caso de erro)
+cargo run -- validate configs/detona.edge.example.toml
 
 # Listar interfaces Linux nativamente (suporta --json)
 cargo run -- interfaces
