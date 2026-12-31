@@ -6,13 +6,15 @@ members = [
     "crates/detona-capture",
     "crates/detona-backend",
     "crates/detona-vpn",
+    "crates/detona-intel",
+    "crates/detona-dpi",
     "crates/detona-obs",
     "crates/detona-web",
     "crates/detona-cli",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ysrael12/Detona"
@@ -23,6 +25,8 @@ detona-net = { path = "crates/detona-net" }
 detona-capture = { path = "crates/detona-capture" }
 detona-backend = { path = "crates/detona-backend" }
 detona-vpn = { path = "crates/detona-vpn" }
+detona-intel = { path = "crates/detona-intel" }
+detona-dpi = { path = "crates/detona-dpi" }
 detona-obs = { path = "crates/detona-obs" }
 detona-web = { path = "crates/detona-web" }
 
@@ -41,10 +45,12 @@ etherparse = "0.21.1"
 hmac = "0.12"
 ipnet = { version = "2.11", features = ["serde"] }
 libc = "0.2"
+md-5 = "0.11"
 pcap = "2.5"
 qrcode = { version = "0.14", default-features = false }
 rand = "0.8"
 ratatui = "0.30.2"
+rust-embed = "8"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"

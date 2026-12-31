@@ -103,6 +103,84 @@ pub enum Commands {
 
     /// Launch the interactive `ratatui` TUI interface selector & live observer.
     Tui,
+
+    /// Launch the 6-tab `ratatui` NGFW Edge Dashboard (Overview, Live Traffic, Policies, Sessions, Security, Capture).
+    Dashboard {
+        /// Optional path to `feeds.presets.toml` to populate the Security tab.
+        #[arg(long, default_value = "configs/feeds.presets.toml")]
+        presets: PathBuf,
+    },
+
+    /// Inspect and filter the curated free threat-intelligence feed presets (Spec 08).
+    Feeds {
+        #[command(subcommand)]
+        action: FeedsCommands,
+    },
+
+    /// Offline DPI & Domain Suffix Trie inspection tester (Spec 10).
+    Dpi {
+        #[command(subcommand)]
+        action: DpiCommands,
+    },
+
+    /// Embedded Web UI & Prometheus `/metrics` server (Spec 16 / ADR-0007).
+    Web {
+        #[command(subcommand)]
+        action: WebCommands,
+    },
+}
+
+/// Threat Intelligence Feed CLI subcommands.
+#[derive(Debug, Subcommand)]
+pub enum FeedsCommands {
+    /// List curated free IP, Domain, JA3, and GeoIP feeds from `feeds.presets.toml`.
+    List {
+        /// Filter by profile (`security_core`, `privacy_and_ads`, `aggressive`).
+        #[arg(long)]
+        profile: Option<String>,
+
+        /// Path to the feed presets TOML catalog.
+        #[arg(long, default_value = "configs/feeds.presets.toml")]
+        presets: PathBuf,
+    },
+}
+
+/// DPI inspection CLI subcommands.
+#[derive(Debug, Subcommand)]
+pub enum DpiCommands {
+    /// Evaluate a domain against wildcard block patterns via `DomainSuffixTrie` + `DpiInspector`.
+    Test {
+        /// Domain name to inspect (e.g., `ads.tracker.example.com`).
+        #[arg(long)]
+        domain: String,
+
+        /// Wildcard or exact domain patterns to block (can be passed multiple times).
+        #[arg(long = "block")]
+        block_patterns: Vec<String>,
+    },
+}
+
+/// Embedded Web UI server subcommands.
+#[derive(Debug, Subcommand)]
+pub enum WebCommands {
+    /// Serve the embedded Web UI SPA, Management API, and `/metrics`.
+    Serve {
+        /// Explicit bind IP address (wildcard `0.0.0.0`/`::` is forbidden under `vpn_only`).
+        #[arg(long)]
+        bind: Option<String>,
+
+        /// TCP port to listen on (defaults to `web_ui.port` from config or 8443).
+        #[arg(long)]
+        port: Option<u16>,
+
+        /// Allow binding `127.0.0.1` for local development/testing without a WireGuard interface.
+        #[arg(long)]
+        allow_local_dev: bool,
+
+        /// Path to `feeds.presets.toml` for `/api/v1/feeds`.
+        #[arg(long, default_value = "configs/feeds.presets.toml")]
+        presets: PathBuf,
+    },
 }
 
 /// WireGuard VPN management subcommands.

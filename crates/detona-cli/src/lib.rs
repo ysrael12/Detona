@@ -1,24 +1,31 @@
 //! Application command execution and formatting for the `detona` CLI/TUI binary.
 
 pub mod cli;
+pub mod dashboard;
 pub mod tui;
 pub mod wizard;
 
-use crate::cli::{Cli, Commands, VpnCommands};
+use crate::cli::{Cli, Commands, DpiCommands, FeedsCommands, VpnCommands, WebCommands};
+use crate::dashboard::EdgeDashboard;
 use crate::tui::InterfaceSelector;
 use crate::wizard::SetupWizard;
 use color_eyre::Result;
 use detona_backend::{EnforcementBackend, NftablesBackend, NftablesCompiler};
 use detona_capture::{observe_live, observe_pcap_file};
 use detona_core::{
-    Action, ConfigError, Decision, Engine, FirewallConfig, IpMatch, PacketInfo, TunnelRole,
-    WireGuardTunnelConfig, ZoneName,
+    Action, AuthPolicyConfig, ConfigError, Decision, Engine, FirewallConfig, IpMatch, PacketInfo,
+    TunnelRole, WireGuardTunnelConfig, ZoneName,
 };
+use detona_dpi::{DpiInspector, InspectProfile};
+use detona_intel::FeedPresetsCatalog;
 use detona_net::{list_interfaces, read_sysctl_status};
-use detona_obs::{RevisionManager, render_line_diff};
+use detona_obs::{MetricsRegistry, RevisionManager, render_line_diff};
 use detona_vpn::{
     PeerProvisionRequest, VpnProvider, WireGuardProvider, generate_x25519_keypair,
 };
+use detona_web::{Authenticator, WebState, resolve_bind_addrs, serve as serve_web_ui};
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -130,6 +137,178 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             };
             run_observe(&iface, None, &engine)
+        }
+        Commands::Dashboard { presets } => run_dashboard(cli.config.as_deref(), &presets),
+        Commands::Feeds { action } => run_feeds(action, cli.json),
+        Commands::Dpi { action } => run_dpi(action, cli.json),
+        Commands::Web { action } => run_web(cli.config.as_deref(), action),
+    }
+}
+
+fn run_dashboard(config_path: Option<&Path>, presets_path: &Path) -> Result<ExitCode> {
+    let cfg = match config_path {
+        Some(path) => match FirewallConfig::from_file(path) {
+            Ok(cfg) => cfg,
+            Err(err @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
+                eprintln!("{err}");
+                return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
+            }
+            Err(err) => return Err(err.into()),
+        },
+        None => FirewallConfig::built_in_example(),
+    };
+    let interfaces = list_interfaces()?;
+    let feeds = FeedPresetsCatalog::from_file(presets_path)
+        .map(|c| c.threat_feeds)
+        .unwrap_or_default();
+
+    let mut terminal = ratatui::init();
+    let res = EdgeDashboard::new(cfg, interfaces, feeds, Vec::new()).run(&mut terminal);
+    ratatui::restore();
+    res?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_feeds(action: FeedsCommands, json: bool) -> Result<ExitCode> {
+    match action {
+        FeedsCommands::List { profile, presets } => {
+            let catalog = FeedPresetsCatalog::from_file(&presets)?;
+            let selected = match profile.as_deref() {
+                None => catalog.threat_feeds,
+                Some(p) => catalog
+                    .feeds_for_profile(p)
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+            };
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&selected)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            println!(
+                "Loaded {} free threat feed preset(s) from `{}`:",
+                selected.len(),
+                presets.display()
+            );
+            for feed in &selected {
+                println!(
+                    "  - {:<24} profile={:<16} format={:<12?} dir={:<13?} refresh={}s action={}",
+                    feed.name,
+                    feed.profile,
+                    feed.format,
+                    feed.direction,
+                    feed.refresh_interval_secs,
+                    feed.action
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn run_dpi(action: DpiCommands, json: bool) -> Result<ExitCode> {
+    match action {
+        DpiCommands::Test {
+            domain,
+            block_patterns,
+        } => {
+            let patterns: Vec<String> = if block_patterns.is_empty() {
+                vec![
+                    "*.ads.example.com".to_owned(),
+                    "*.telemetry.invalid".to_owned(),
+                    "malware.test".to_owned(),
+                ]
+            } else {
+                block_patterns
+            };
+
+            let profile = InspectProfile {
+                name: "cli-test".to_owned(),
+                max_packets_to_inspect: 5,
+                block_domains: patterns.clone(),
+                domain_feeds: Vec::new(),
+                ja3_feeds: Vec::new(),
+                block_apps: Vec::new(),
+                block_ja3: Vec::new(),
+                block_plaintext_http: false,
+                dns_sinkhole_ip: None,
+                log_all_l7: false,
+            };
+            let inspector = DpiInspector::new(profile, &[], &[]);
+            let blocked = inspector.is_domain_blocked(&domain);
+            let verdict = if blocked { "block" } else { "allow_and_offload" };
+
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "domain": domain,
+                        "patterns": patterns,
+                        "blocked": blocked,
+                        "verdict": verdict,
+                    }))?
+                );
+            } else {
+                println!(
+                    "DPI test for `{domain}` against {} pattern(s) => {verdict}",
+                    patterns.len()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn run_web(config_path: Option<&Path>, action: WebCommands) -> Result<ExitCode> {
+    match action {
+        WebCommands::Serve {
+            bind,
+            port,
+            allow_local_dev,
+            presets,
+        } => {
+            let mut cfg = match config_path {
+                Some(path) => FirewallConfig::from_file(path)?,
+                None => FirewallConfig::built_in_example(),
+            };
+            if let Some(p) = port {
+                cfg.web_ui.port = p;
+            }
+
+            let bind_ip: IpAddr = match bind {
+                Some(raw) => raw.parse()?,
+                None if allow_local_dev => IpAddr::from([127, 0, 0, 1]),
+                None => {
+                    eprintln!(
+                        "Refusing to start Web UI without an explicit WireGuard management IP (use `--bind <wg-ip>` or `--allow-local-dev` for 127.0.0.1)."
+                    );
+                    return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
+                }
+            };
+
+            let addrs = resolve_bind_addrs(&cfg.web_ui, Some(bind_ip), None)?;
+            let target = addrs[0];
+            let feeds = FeedPresetsCatalog::from_file(&presets)
+                .map(|c| c.threat_feeds)
+                .unwrap_or_default();
+
+            let auth = Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, None);
+            let metrics = Arc::new(MetricsRegistry::new());
+            let state = WebState::with_telemetry(auth, cfg, metrics, feeds);
+
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::bind(target).await?;
+                eprintln!(
+                    "Detona Web UI listening on http://{target} (CSP: default-src 'self', /metrics enabled)"
+                );
+                serve_web_ui(listener, state).await
+            })?;
+            Ok(ExitCode::SUCCESS)
         }
     }
 }

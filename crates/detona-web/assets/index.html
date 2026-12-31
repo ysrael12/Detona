@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Detona Edge Firewall — Management Console</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>DETONA</strong>
+      <span class="badge">NGFW Edge v0.5</span>
+    </div>
+    <nav class="tabs" id="nav-tabs" hidden>
+      <button type="button" data-tab="overview" class="active">Overview</button>
+      <button type="button" data-tab="policies">Policies</button>
+      <button type="button" data-tab="feeds">Threat Feeds</button>
+      <button type="button" data-tab="metrics">Metrics</button>
+    </nav>
+    <div class="status-pill" id="session-pill">VPN-Only Auth</div>
+  </header>
+
+  <main class="container">
+    <section id="auth-card" class="card auth-card">
+      <h1>Administrator Sign-In</h1>
+      <p class="muted">Protected by WireGuard VPN binding, Argon2id, and mandatory TOTP MFA (ADR-0007).</p>
+
+      <form id="login-form" class="stack">
+        <label>
+          Username
+          <input id="username" name="username" type="text" value="admin" autocomplete="username" required />
+        </label>
+        <label>
+          Password
+          <input id="password" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <button type="submit" class="btn-primary">Continue to MFA</button>
+      </form>
+
+      <form id="mfa-form" class="stack" hidden>
+        <p class="muted">Enter the 6-digit TOTP code from your authenticator app (or a recovery code).</p>
+        <label>
+          MFA Code
+          <input id="mfa-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required />
+        </label>
+        <button type="submit" class="btn-primary">Verify &amp; Unlock Console</button>
+      </form>
+
+      <p id="auth-error" class="error-msg" hidden></p>
+    </section>
+
+    <section id="dashboard" hidden>
+      <div id="tab-overview" class="tab-panel">
+        <div class="grid-4" id="kpi-grid"></div>
+        <div class="card">
+          <h2>Edge Security Posture</h2>
+          <p class="muted" id="posture-summary">Loading firewall overview...</p>
+        </div>
+      </div>
+
+      <div id="tab-policies" class="tab-panel" hidden>
+        <div class="card">
+          <h2>Active Firewall Policies</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>From Zone</th>
+                  <th>To Zone</th>
+                  <th>Protocol</th>
+                  <th>Action</th>
+                  <th>Log</th>
+                </tr>
+              </thead>
+              <tbody id="policies-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-feeds" class="tab-panel" hidden>
+        <div class="card">
+          <h2>Threat Intelligence Feeds (Free Presets)</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Profile</th>
+                  <th>Format</th>
+                  <th>Direction</th>
+                  <th>Refresh</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="feeds-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-metrics" class="tab-panel" hidden>
+        <div class="card">
+          <div class="row-between">
+            <h2>Prometheus Exposition (<code>/metrics</code>)</h2>
+            <button type="button" id="refresh-metrics" class="btn-secondary">Refresh</button>
+          </div>
+          <pre id="metrics-output" class="code-box">Loading metrics...</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

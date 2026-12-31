@@ -44,16 +44,18 @@ Este roadmap organiza a evolução do **Detona** em 5 fases incrementais. Cada f
 
 ---
 
-## Fase 3 — Segurança Avançada NGFW, QoS e Multi-WAN
+## Fase 3 — Segurança Avançada NGFW, QoS e Multi-WAN (Concluída)
 *Objetivo: entregar as features de borda características de pfSense e FortiGate.*
 
-- [ ] **Módulo 08 ([Threat Feeds & GeoIP](./specs/08-threat-feeds-geoip.md)):** sincronização periódica de blocklists (Spamhaus, FireHOL) e GeoIP com agregação de CIDRs em `nft sets`.
-- [ ] **Módulo 09 ([DoS & Rate Limiting](./specs/09-dos-and-rate-limiting.md)):** proteção SYN/UDP/ICMP flood via `nftables` meters + detector de Port Scan com auto-ban temporário e allowlist protegida.
-- [ ] **Módulo 10 ([DPI, App Control & DNS/SNI](./specs/10-dpi-app-control-dns-sni.md)):** integração `NFQUEUE` + parsers seguros para DNSBL/Sinkhole, TLS ClientHello (SNI/ALPN/JA3) e HTTP `Host`, com `ct mark` offload.
-- [ ] **Módulo 11 ([Traffic Shaping & QoS](./specs/11-traffic-shaping-qos.md)):** controle de banda na borda via Linux `tc` (HTB + FQ_CoDel/CAKE) com prioridade para VoIP/SSH e limiters por cliente.
-- [ ] **Módulo 12 ([Multi-WAN & SD-WAN](./specs/12-routing-multiwan-sdwan.md)):** health probes (latência/perda/jitter), failover automático de gateway e Policy-Based Routing (PBR).
-- [ ] **Módulo 13 ([TUI Dashboard & Observability](./specs/13-observability-config-tui.md)):** evolução da TUI `ratatui` para painel completo (Overview, Live Traffic, Policies, Sessions, Multi-WAN, Packet Capture) + Syslog RFC 5424 e métricas Prometheus.
-- [ ] **Módulo 16 ([Web UI Completa](./specs/16-web-ui-auth-mfa-and-tui-wizard.md)):** SPA embarcada no binário (`rust-embed`) com Dashboard em tempo real (WebSocket), editor visual de Políticas/Objetos/NAT, gestão de Peers WireGuard (QR/revogação) e Safe Apply com countdown.
+- [x] **Módulo 08 ([Threat Feeds & GeoIP](./specs/08-threat-feeds-geoip.md)):** crate `detona-intel` com catálogo de 21 feeds gratuitos (`configs/feeds.presets.toml`), parsers Spamhaus/FireHOL/DNSBL/Hosts/JA3 CSV, rejeição de `/0`, subtração de `always_exclude` anti-lockout, agregação de CIDRs (`Ipv4Net`/`Ipv6Net::aggregate`) e hash SHA-256.
+- [x] **Módulo 09 ([DoS & Rate Limiting](./specs/09-dos-and-rate-limiting.md)):** proteção SYN/UDP/ICMP flood e `synproxy` via `DosNftCompiler` (`nftables` meters + `@autobanned_v4`) + `PortScanDetector` concorrente (`DashMap`) para vertical port scan e horizontal host sweep com allowlist protegida.
+- [x] **Módulo 10 ([DPI, App Control & DNS/SNI](./specs/10-dpi-app-control-dns-sni.md)):** crate `detona-dpi` zero-`unsafe` com `DomainSuffixTrie` (`*.wildcard` $O(\text{labels})$), parsers DNS RFC 1035 (guarda de loop de ponteiros), TLS ClientHello (SNI, ALPN, JA3 MD5 com filtro GREASE), HTTP/1.x (`Host`/`User-Agent`), SSH e BitTorrent + `DpiInspector` com reload atômico (`ArcSwap`) e `AllowAndOffload` (`ct mark`).
+- [x] **Módulo 11 ([Traffic Shaping & QoS](./specs/11-traffic-shaping-qos.md)):** `detona-net::qos` com validação semântica (`sum(guaranteed) <= bw`, `max >= guaranteed`, prioridade `1..=7`, DSCP `0..=63`) e `TcCompiler` gerando Linux `tc` (HTB + FQ_CoDel / CAKE DiffServ4) + marcação `nftables` `fwmark`/`ct mark`.
+- [x] **Módulo 12 ([Multi-WAN & SD-WAN](./specs/12-routing-multiwan-sdwan.md)):** `detona-net::routing` com `GatewayHealthTracker` (histerese `down_threshold`/`recovery_threshold` anti-flapping) e `MultiWanPlanner` (`FailoverByTier`, `WeightedLoadBalance`, `LowestLatency`, `ip route`/`ip rule fwmark` + stickiness `nft ct mark`).
+- [x] **Módulo 13 ([TUI Dashboard & Observability](./specs/13-observability-config-tui.md)):** TUI `ratatui` `detona dashboard` em 6 abas (`Overview`, `Live Traffic`, `Policies`, `Sessions`, `Security`, `Capture`), `EventPipeline` limitado non-blocking com `dropped_events`, `format_syslog_rfc5424`, `JsonlRotatingSink` e `MetricsRegistry` Prometheus (`/metrics`).
+- [x] **Módulo 16 ([Web UI Completa](./specs/16-web-ui-auth-mfa-and-tui-wizard.md)):** SPA embarcada no binário via `rust-embed` (`index.html`, `style.css`, `app.js` sob `CSP: default-src 'self'`), endpoints `/`, `/assets/*`, `/api/v1/overview`, `/api/v1/feeds`, `/metrics` e subcomando `detona web serve`.
+
+**Entregável da Fase 3:** pilha NGFW completa (Threat Intel + DoS + DPI L7 + QoS `tc` + Multi-WAN SD-WAN + Observability + Web UI SPA embarcada + TUI Dashboard em 6 abas) com 10 crates e 67 testes automatizados.
 
 ---
 

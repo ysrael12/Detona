@@ -17,6 +17,8 @@ crossterm.workspace = true
 detona-backend.workspace = true
 detona-capture.workspace = true
 detona-core.workspace = true
+detona-dpi.workspace = true
+detona-intel.workspace = true
 detona-net.workspace = true
 detona-obs.workspace = true
 detona-vpn.workspace = true
@@ -24,6 +26,7 @@ detona-web.workspace = true
 libc.workspace = true
 ratatui.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 toml.workspace = true
 
 [lints]

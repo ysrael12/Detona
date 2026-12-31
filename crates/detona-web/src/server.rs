@@ -1,20 +1,31 @@
-//! Axum 0.8 Management API server enforcing VPN-only bind, 2-step MFA, and strict security headers (Spec 16 / ADR-0007).
+//! Axum 0.8 Management API & Embedded Web UI SPA server enforcing VPN-only bind, 2-step MFA, and strict CSP headers (Spec 16 / ADR-0007).
 
 use crate::auth::{AuthError, Authenticator};
-use axum::extract::State;
-use axum::http::header::{CONTENT_SECURITY_POLICY, COOKIE, REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS};
+use axum::extract::{Path as AxumPath, State};
+use axum::http::header::{
+    CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, REFERRER_POLICY, SET_COOKIE,
+    X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use detona_core::{FirewallConfig, UiBindPolicy, WebUiConfig};
+use detona_intel::ThreatFeedConfig;
+use detona_obs::MetricsRegistry;
+use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use thiserror::Error;
 
 const SESSION_COOKIE_NAME: &str = "detona_session";
+
+#[derive(RustEmbed)]
+#[folder = "assets/"]
+struct WebAssets;
 
 /// Errors raised when binding or starting the Management Web UI server.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -60,27 +71,94 @@ pub fn resolve_bind_addrs(
 pub struct WebState {
     pub auth: Authenticator,
     pub config: RwLock<FirewallConfig>,
+    pub metrics: Arc<MetricsRegistry>,
+    pub feeds: RwLock<Vec<ThreatFeedConfig>>,
 }
 
 impl WebState {
     /// Wraps authenticator and active configuration inside an `Arc` for Axum.
     #[must_use]
     pub fn new(auth: Authenticator, config: FirewallConfig) -> Arc<Self> {
+        Self::with_telemetry(auth, config, Arc::new(MetricsRegistry::new()), Vec::new())
+    }
+
+    /// Wraps authenticator, configuration, Prometheus metrics, and threat-feed metadata inside an `Arc`.
+    #[must_use]
+    pub fn with_telemetry(
+        auth: Authenticator,
+        config: FirewallConfig,
+        metrics: Arc<MetricsRegistry>,
+        feeds: Vec<ThreatFeedConfig>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             auth,
             config: RwLock::new(config),
+            metrics,
+            feeds: RwLock::new(feeds),
         })
     }
 }
 
-/// Builds the Axum router with authentication, MFA, policy read endpoints, and hardened headers.
+/// Builds the Axum router with embedded SPA assets, authentication, MFA, overview/feeds API, and Prometheus `/metrics`.
 pub fn build_router(state: Arc<WebState>) -> Router {
     Router::new()
+        .route("/", get(index_handler))
+        .route("/assets/{*path}", get(asset_handler))
+        .route("/metrics", get(metrics_handler))
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/auth/login", post(login_handler))
         .route("/api/v1/auth/mfa/verify", post(mfa_verify_handler))
+        .route("/api/v1/overview", get(overview_handler))
         .route("/api/v1/policies", get(list_policies_handler))
+        .route("/api/v1/feeds", get(list_feeds_handler))
         .with_state(state)
+}
+
+/// Serves the Axum router on an already-bound TCP listener.
+///
+/// # Errors
+/// Propagates underlying hyper/tokio I/O errors.
+pub async fn serve(listener: tokio::net::TcpListener, state: Arc<WebState>) -> std::io::Result<()> {
+    let app = build_router(state);
+    axum::serve(listener, app).await
+}
+
+async fn index_handler() -> Response {
+    serve_embedded_asset("index.html")
+}
+
+async fn asset_handler(AxumPath(path): AxumPath<String>) -> Response {
+    let clean = path.trim_start_matches('/');
+    serve_embedded_asset(clean)
+}
+
+fn serve_embedded_asset(path: &str) -> Response {
+    let Some(file) = WebAssets::get(path) else {
+        return with_security_headers((StatusCode::NOT_FOUND, "not found").into_response());
+    };
+    let mime = match path.rsplit('.').next() {
+        Some("html") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "application/javascript; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    };
+
+    let mut resp = (StatusCode::OK, file.data.into_owned()).into_response();
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+    with_security_headers(resp)
+}
+
+async fn metrics_handler(State(state): State<Arc<WebState>>) -> Response {
+    let body = state.metrics.render_prometheus();
+    let mut resp = (StatusCode::OK, body).into_response();
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    with_security_headers(resp)
 }
 
 #[derive(Serialize)]
@@ -177,31 +255,95 @@ async fn mfa_verify_handler(
     with_security_headers(resp)
 }
 
+#[derive(Serialize)]
+struct OverviewResponse {
+    schema_version: u32,
+    zones: usize,
+    policies: usize,
+    nat_rules: usize,
+    vpn_tunnels: usize,
+    threat_feeds: usize,
+    default_action: String,
+    bind_policy: String,
+    packets_accepted: u64,
+    packets_dropped: u64,
+    conntrack_active: u64,
+    dos_drops: u64,
+    dpi_blocks: u64,
+}
+
+async fn overview_handler(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(unauth) = require_auth(&state, &headers) {
+        return unauth;
+    }
+
+    let cfg = state.config.read().expect("config lock poisoned");
+    let feeds_len = state.feeds.read().expect("feeds lock poisoned").len();
+    let payload = OverviewResponse {
+        schema_version: cfg.schema_version,
+        zones: cfg.zones.len(),
+        policies: cfg.policies.len(),
+        nat_rules: cfg.nat.len(),
+        vpn_tunnels: cfg.vpn.wireguard.len(),
+        threat_feeds: feeds_len,
+        default_action: cfg.defaults.action.to_string(),
+        bind_policy: format!("{:?}", cfg.web_ui.bind_policy),
+        packets_accepted: state.metrics.packets_accepted.load(Ordering::Relaxed),
+        packets_dropped: state.metrics.packets_dropped.load(Ordering::Relaxed),
+        conntrack_active: state.metrics.conntrack_active.load(Ordering::Relaxed),
+        dos_drops: state.metrics.dos_drops.load(Ordering::Relaxed),
+        dpi_blocks: state.metrics.dpi_blocks.load(Ordering::Relaxed),
+    };
+    with_security_headers((StatusCode::OK, Json(payload)).into_response())
+}
+
 async fn list_policies_handler(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(token) = extract_session_cookie(&headers) else {
-        return with_security_headers(
+    if let Some(unauth) = require_auth(&state, &headers) {
+        return unauth;
+    }
+
+    let cfg = state.config.read().expect("config lock poisoned");
+    with_security_headers((StatusCode::OK, Json(cfg.policies.clone())).into_response())
+}
+
+async fn list_feeds_handler(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(unauth) = require_auth(&state, &headers) {
+        return unauth;
+    }
+
+    let feeds = state.feeds.read().expect("feeds lock poisoned").clone();
+    with_security_headers((StatusCode::OK, Json(feeds)).into_response())
+}
+
+fn require_auth(state: &WebState, headers: &HeaderMap) -> Option<Response> {
+    let Some(token) = extract_session_cookie(headers) else {
+        return Some(with_security_headers(
             (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({ "error": "authentication_required" })),
             )
                 .into_response(),
-        );
+        ));
     };
     if state.auth.validate_session(&token, now_unix()).is_none() {
-        return with_security_headers(
+        return Some(with_security_headers(
             (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({ "error": "session_expired" })),
             )
                 .into_response(),
-        );
+        ));
     }
-
-    let cfg = state.config.read().expect("config lock poisoned");
-    with_security_headers((StatusCode::OK, Json(cfg.policies.clone())).into_response())
+    None
 }
 
 fn attach_session_cookie(response: &mut Response, token: &str) {
@@ -265,7 +407,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_enforces_mfa_before_policies_and_sets_security_headers() {
+    async fn serves_embedded_spa_assets_and_prometheus_metrics() {
+        let auth = Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, None);
+        let metrics = Arc::new(MetricsRegistry::new());
+        metrics.dpi_blocks.fetch_add(9, Ordering::Relaxed);
+        let state = WebState::with_telemetry(
+            auth,
+            FirewallConfig::built_in_example(),
+            metrics,
+            Vec::new(),
+        );
+        let app = build_router(state);
+
+        // Embedded HTML index
+        let idx = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(idx.status(), StatusCode::OK);
+        assert_eq!(
+            idx.headers().get(CONTENT_SECURITY_POLICY).unwrap(),
+            "default-src 'self'"
+        );
+        let html = String::from_utf8(to_bytes(idx.into_body(), 65_536).await.unwrap().to_vec())
+            .unwrap();
+        assert!(html.contains("Detona Edge Firewall"));
+
+        // Embedded JS asset
+        let js = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/assets/app.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(js.status(), StatusCode::OK);
+
+        // Prometheus /metrics
+        let met = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(met.status(), StatusCode::OK);
+        let body = String::from_utf8(to_bytes(met.into_body(), 65_536).await.unwrap().to_vec())
+            .unwrap();
+        assert!(body.contains("detona_dpi_blocks_total 9"));
+    }
+
+    #[tokio::test]
+    async fn api_enforces_mfa_before_policies_overview_and_feeds() {
         let now = now_unix();
         let enrolled =
             Authenticator::enroll_admin("admin", "StrongPassw0rd!2026", "Detona", now).unwrap();
@@ -338,17 +537,20 @@ mod tests {
         assert!(cookie_hdr.contains("HttpOnly; Secure; SameSite=Strict"));
         let session_pair = cookie_hdr.split(';').next().unwrap().to_owned();
 
-        // 4. Authenticated /api/v1/policies with session cookie -> 200 OK
-        let resp_pol = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/v1/policies")
-                    .header(COOKIE, session_pair)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp_pol.status(), StatusCode::OK);
+        // 4. Authenticated /api/v1/overview, /api/v1/policies, /api/v1/feeds -> 200 OK
+        for uri in ["/api/v1/overview", "/api/v1/policies", "/api/v1/feeds"] {
+            let resp_ok = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(COOKIE, &session_pair)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp_ok.status(), StatusCode::OK, "failed on {uri}");
+        }
     }
 }
