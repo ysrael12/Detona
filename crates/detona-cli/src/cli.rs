@@ -1,4 +1,4 @@
-//! Command-line argument definitions (`clap`) following Spec 00.
+//! Command-line argument definitions (`clap`) following Spec 00, 13, 15, and 16.
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -22,11 +22,59 @@ pub struct Cli {
 /// Top-level CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Launch the 5-step TUI Setup Wizard (interfaces, Web UI port, Admin, MFA TOTP, WireGuard).
+    Setup {
+        /// Output directory where generated `detona.toml`, secrets (`0600`), and `auth.db` are written.
+        #[arg(long, default_value = "./detona-bootstrap")]
+        output_dir: PathBuf,
+    },
+
     /// Validate syntax and semantic invariants of a `detona.toml` file (exit code 3 on error).
     Validate {
         /// Optional path overriding `--config`.
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
+    },
+
+    /// Compile and apply `detona.toml` atomically to `table inet detona` (or print ruleset with `--dry-run`).
+    Apply {
+        /// Compile and print the atomic `nftables` ruleset without touching the kernel (no root needed).
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Directory storing versioned configuration snapshots for rollback.
+        #[arg(long, default_value = "/var/lib/detona/revisions")]
+        revisions_dir: PathBuf,
+    },
+
+    /// Show line diff between `detona.toml` and the latest saved revision.
+    Diff {
+        /// Directory storing versioned configuration snapshots.
+        #[arg(long, default_value = "/var/lib/detona/revisions")]
+        revisions_dir: PathBuf,
+    },
+
+    /// List stored configuration revisions.
+    Revisions {
+        /// Directory storing versioned configuration snapshots.
+        #[arg(long, default_value = "/var/lib/detona/revisions")]
+        revisions_dir: PathBuf,
+    },
+
+    /// Roll back `table inet detona` to the previous or a specific revision ID.
+    Rollback {
+        /// Optional specific revision ID (defaults to second-newest revision).
+        revision_id: Option<String>,
+
+        /// Directory storing versioned configuration snapshots.
+        #[arg(long, default_value = "/var/lib/detona/revisions")]
+        revisions_dir: PathBuf,
+    },
+
+    /// Native WireGuard VPN utilities (X25519 keygen and client peer QR/`.conf` provisioning).
+    Vpn {
+        #[command(subcommand)]
+        action: VpnCommands,
     },
 
     /// List Linux network interfaces natively without external CLI binaries.
@@ -55,4 +103,29 @@ pub enum Commands {
 
     /// Launch the interactive `ratatui` TUI interface selector & live observer.
     Tui,
+}
+
+/// WireGuard VPN management subcommands.
+#[derive(Debug, Subcommand)]
+pub enum VpnCommands {
+    /// Generate a native X25519 WireGuard keypair without external `wg` binaries.
+    Keygen,
+
+    /// Provision a WireGuard management peer and render its split-tunnel `.conf` + terminal QR code.
+    PeerAdd {
+        /// Peer display name (e.g., `admin-laptop`).
+        name: String,
+
+        /// Public endpoint of the gateway (e.g., `203.0.113.10:51820`).
+        #[arg(long, default_value = "203.0.113.10:51820")]
+        endpoint: String,
+
+        /// Tunnel server subnet (e.g., `10.250.0.1/24`).
+        #[arg(long, default_value = "10.250.0.1/24")]
+        address: String,
+
+        /// UDP listen port.
+        #[arg(long, default_value_t = 51820)]
+        port: u16,
+    },
 }

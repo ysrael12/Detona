@@ -133,3 +133,46 @@ dst_addr = { items = ["dmz_web"] }
 services = { items = ["web_tls"] }
 action = { type = "accept" }
 log = true
+
+# ── NAT & Port Forwarding (Spec 07) ─────────────────────────────────────────
+[[nat]]
+id = 1
+type = "masquerade"
+name = "Saída Internet LAN"
+out_zone = "WAN"
+src_cidr = "192.168.10.0/24"
+
+[[nat]]
+id = 2
+type = "port_forward"
+name = "Publicar Reverse Proxy DMZ"
+in_zone = "WAN"
+protocol = "tcp"
+external_ip = "203.0.113.10"
+external_ports = { start = 443, end = 443 }
+internal_ip = "10.20.0.10"
+internal_port = 8443
+auto_filter_rule = true
+hairpin_nat = true
+
+# ── Management Plane: Web UI via WireGuard + MFA (Specs 15 & 16 / ADR-0007) ─
+[web_ui]
+enabled = true
+port = 8443
+bind_policy = "vpn_only"
+
+[auth]
+mfa_required = true
+max_failed_logins = 5
+lockout_duration_secs = 600
+totp_issuer = "Detona Firewall"
+
+[[vpn.wireguard]]
+iface = "wg-mgmt"
+role = "management"
+zone = "VPN_MGMT"
+listen_port = 51820
+address = "10.250.0.1/24"
+external_endpoint = "203.0.113.10:51820"
+mtu = 1420
+private_key_path = "/var/lib/detona/secrets/wg-mgmt.key"

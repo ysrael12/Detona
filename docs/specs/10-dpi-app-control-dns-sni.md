@@ -100,7 +100,8 @@ pub enum DpiVerdict {
 name = "corp_web_filter"
 max_packets_to_inspect = 5
 block_domains = ["*.ads.example.com", "*.torproject.org"]
-domain_feeds = ["oisd_basic"]
+domain_feeds = ["abusech_urlhaus_domains", "hagezi_tif", "phishing_army", "oisd_big"]
+ja3_feeds = ["abusech_sslbl_ja3"] # ver catálogo gratuito em configs/feeds.presets.toml
 block_apps = ["bittorrent"]
 block_ja3 = []
 block_plaintext_http = false

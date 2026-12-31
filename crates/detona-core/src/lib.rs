@@ -1,8 +1,10 @@
-//! Pure edge firewall core: L2–L4 dissector, zones, objects, stateful conntrack, and policy engine.
+//! Pure edge firewall core: L2–L4 dissector, zones, objects, NAT, VPN/Web schemas, stateful conntrack, and policy engine.
 
 pub mod config;
 pub mod conntrack;
 pub mod engine;
+pub mod management;
+pub mod nat;
 pub mod objects;
 pub mod packet;
 pub mod rules;
@@ -18,6 +20,11 @@ pub use conntrack::{
     SystemClock, TcpState,
 };
 pub use engine::{CompiledPolicySet, Decision, DecisionReason, Engine, RuleCounterSnapshot};
+pub use management::{
+    AuthPolicyConfig, TunnelRole, UiBindPolicy, VpnConfig, WebUiConfig, WireGuardPeerConfig,
+    WireGuardTunnelConfig,
+};
+pub use nat::NatRule;
 pub use objects::{
     AddressObject, CompiledAddress, CompiledObjects, CompiledService, ObjectsConfig,
     ScheduleObject, ServiceObject,

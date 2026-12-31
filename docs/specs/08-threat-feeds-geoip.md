@@ -38,6 +38,7 @@ pub enum FeedFormat {
     PlainIpCidr,
     Domains,
     HostsFile,
+    Ja3Csv,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,14 +99,25 @@ blocked_countries_inbound = ["KP"]
 
 ---
 
-## 5. Regras de Segurança & Guardrails
+## 5. Catálogo Embutido de Feeds Gratuitos (`configs/feeds.presets.toml`)
+
+O Detona inclui um catálogo curado de **21 feeds 100% gratuitos (sem API key)** em [configs/feeds.presets.toml](../../configs/feeds.presets.toml), agrupados em 3 perfis para equilibrar segurança e baixos falsos positivos:
+
+- **`security_core` (padrão recomendado):** Spamhaus DROP/DROPv6, FireHOL Level 1, Abuse.ch Feodo C2, Emerging Threats (Compromised & Block), CINSscore, Team Cymru Fullbogons IPv4/IPv6, Abuse.ch URLhaus, HaGeZi TIF, Phishing Army e Abuse.ch SSLBL JA3.
+- **`privacy_and_ads` (opcional na LAN):** OISD Big, HaGeZi Multi, HaGeZi DoH-Bypass (evita bypass do DNS local) e StevenBlack Hosts.
+- **`aggressive` (recomendado iniciar em modo audit):** FireHOL Level 2, Blocklist.de, GreenSnow e Tor Exit Nodes.
+- **GeoIP gratuito:** suporte nativo a zonas CIDR do **IPdeny** (zero cadastro) e bases offline `.mmdb` (**DB-IP Lite** ou MaxMind GeoLite2).
+
+---
+
+## 6. Regras de Segurança & Guardrails
 
 - **Proteção contra auto-bloqueio:** sempre subtrair (`exclude`) os CIDRs da zona `MGMT`, `LAN` e `allowlist` global antes de gravar o feed no set do kernel (impede que um feed corrompido contenha `0.0.0.0/0` ou `192.168.0.0/16` e derrube toda a rede!).
 - **Limites de Download:** timeout HTTP explícito, tamanho máximo de payload (ex.: 50 MB) e validação TLS obrigatória.
 
 ---
 
-## 6. Critérios de Aceite & Testes
+## 7. Critérios de Aceite & Testes
 
 1. Parser de `PlainIpCidr` lida com comentários `; SBL123` (formato Spamhaus), linhas vazias e linhas inválidas sem falhar o lote inteiro (registra warning com contagem de descartados).
 2. Teste garantindo que um feed malicioso contendo `0.0.0.0/0` é rejeitado ou filtrado pela subtração da `allowlist`.

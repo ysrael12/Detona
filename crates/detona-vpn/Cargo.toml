@@ -1,0 +1,20 @@
+[package]
+name = "detona-vpn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+detona-core.workspace = true
+ipnet.workspace = true
+qrcode.workspace = true
+rand.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

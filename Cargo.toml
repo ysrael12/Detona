@@ -4,11 +4,15 @@ members = [
     "crates/detona-core",
     "crates/detona-net",
     "crates/detona-capture",
+    "crates/detona-backend",
+    "crates/detona-vpn",
+    "crates/detona-obs",
+    "crates/detona-web",
     "crates/detona-cli",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ysrael12/Detona"
@@ -17,23 +21,41 @@ repository = "https://github.com/ysrael12/Detona"
 detona-core = { path = "crates/detona-core" }
 detona-net = { path = "crates/detona-net" }
 detona-capture = { path = "crates/detona-capture" }
+detona-backend = { path = "crates/detona-backend" }
+detona-vpn = { path = "crates/detona-vpn" }
+detona-obs = { path = "crates/detona-obs" }
+detona-web = { path = "crates/detona-web" }
 
 arc-swap = "1.7"
+argon2 = "0.5"
+axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+base64 = "0.22"
 bitflags = { version = "2.13", features = ["serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4.5", features = ["derive"] }
 color-eyre = "0.6.5"
 crossterm = "0.29.0"
 dashmap = "6.2"
+data-encoding = "2"
 etherparse = "0.21.1"
+hmac = "0.12"
 ipnet = { version = "2.11", features = ["serde"] }
 libc = "0.2"
 pcap = "2.5"
+qrcode = { version = "0.14", default-features = false }
+rand = "0.8"
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0"
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2.6"
 thiserror = "2.0"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = { version = "1.8", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

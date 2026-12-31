@@ -2,6 +2,8 @@
 
 use crate::conntrack::ConntrackConfig;
 use crate::engine::CompiledPolicySet;
+use crate::management::{AuthPolicyConfig, VpnConfig, WebUiConfig};
+use crate::nat::NatRule;
 use crate::objects::ObjectsConfig;
 use crate::rules::PolicyRule;
 use crate::types::{Action, PortRange, Protocol};
@@ -121,6 +123,14 @@ pub struct FirewallConfig {
     pub conntrack: ConntrackConfig,
     #[serde(default, alias = "rules")]
     pub policies: Vec<PolicyRule>,
+    #[serde(default)]
+    pub nat: Vec<NatRule>,
+    #[serde(default)]
+    pub web_ui: WebUiConfig,
+    #[serde(default)]
+    pub auth: AuthPolicyConfig,
+    #[serde(default)]
+    pub vpn: VpnConfig,
 }
 
 impl FirewallConfig {
@@ -169,6 +179,10 @@ impl FirewallConfig {
             objects: ObjectsConfig::default(),
             conntrack: ConntrackConfig::default(),
             policies: vec![ssh, https],
+            nat: Vec::new(),
+            web_ui: WebUiConfig::default(),
+            auth: AuthPolicyConfig::default(),
+            vpn: VpnConfig::default(),
         }
     }
 
