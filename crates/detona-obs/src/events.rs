@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Events kept in memory for [`EventPipeline::recent`].
+const HISTORY: usize = 1_000;
+
 /// RFC 5424 Syslog severity values (`0..=7`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,10 +35,23 @@ pub enum SecurityEvent {
         src_ip: IpAddr,
         dst_ip: IpAddr,
         protocol: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src_port: Option<u16>,
         dst_port: Option<u16>,
+        /// `accept`, `drop`, or `reject`.
         action: String,
         rule_id: Option<u32>,
+        /// What decided: `id=<rule>`, `default_input`, `threat`, `rpf`, and so on.
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_iface: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out_iface: Option<String>,
+        /// Identical packets grouped in this event.
+        packets: u64,
     },
+    /// Logged packets left out because too many distinct flows arrived at once.
+    TrafficSuppressed { packets: u64 },
     DosAlert {
         src_ip: IpAddr,
         reason: String,
@@ -89,7 +105,7 @@ impl EventRecord {
     #[must_use]
     pub fn msg_id(&self) -> &'static str {
         match &self.event {
-            SecurityEvent::Traffic { .. } => "TRAFFIC",
+            SecurityEvent::Traffic { .. } | SecurityEvent::TrafficSuppressed { .. } => "TRAFFIC",
             SecurityEvent::DosAlert { .. } => "DOS",
             SecurityEvent::DpiAlert { .. } => "DPI",
             SecurityEvent::GatewayTransition { .. } => "MULTIWAN",
@@ -124,6 +140,8 @@ pub fn format_syslog_rfc5424(record: &EventRecord) -> String {
 pub struct EventPipeline {
     capacity: usize,
     queue: Mutex<VecDeque<EventRecord>>,
+    /// The last events, kept after they are drained.
+    history: Mutex<VecDeque<EventRecord>>,
     enqueued_total: AtomicU64,
     dropped_events: AtomicU64,
 }
@@ -136,6 +154,7 @@ impl EventPipeline {
         Self {
             capacity: cap,
             queue: Mutex::new(VecDeque::with_capacity(cap)),
+            history: Mutex::new(VecDeque::new()),
             enqueued_total: AtomicU64::new(0),
             dropped_events: AtomicU64::new(0),
         }
@@ -143,6 +162,13 @@ impl EventPipeline {
 
     /// Pushes an event without ever blocking; if full, evicts the oldest event and increments `dropped_events`.
     pub fn emit(&self, record: EventRecord) {
+        {
+            let mut history = self.history.lock().expect("event history lock poisoned");
+            if history.len() >= HISTORY {
+                history.pop_front();
+            }
+            history.push_back(record.clone());
+        }
         let mut q = self.queue.lock().expect("event pipeline lock poisoned");
         if q.len() >= self.capacity {
             q.pop_front();
@@ -159,11 +185,11 @@ impl EventPipeline {
         q.drain(..n).collect()
     }
 
-    /// Returns a snapshot of the most recent `limit` events without removing them (for TUI / Web UI).
+    /// Returns the last `limit` events, oldest first, including those already drained.
     pub fn recent(&self, limit: usize) -> Vec<EventRecord> {
-        let q = self.queue.lock().expect("event pipeline lock poisoned");
-        let skip = q.len().saturating_sub(limit);
-        q.iter().skip(skip).cloned().collect()
+        let history = self.history.lock().expect("event history lock poisoned");
+        let skip = history.len().saturating_sub(limit);
+        history.iter().skip(skip).cloned().collect()
     }
 
     /// Number of currently queued events.
@@ -272,9 +298,14 @@ mod tests {
                 src_ip: "192.168.10.20".parse().unwrap(),
                 dst_ip: "1.1.1.1".parse().unwrap(),
                 protocol: "tcp".to_owned(),
+                src_port: None,
                 dst_port: Some(seq),
                 action: "drop".to_owned(),
                 rule_id: Some(10),
+                reason: "id=10".to_owned(),
+                in_iface: None,
+                out_iface: None,
+                packets: 1,
             },
         )
     }
@@ -292,6 +323,7 @@ mod tests {
 
         let drained = pipe.drain(10);
         assert_eq!(drained.len(), 3);
+        assert_eq!(pipe.recent(2), drained[1..]);
         if let SecurityEvent::Traffic { dst_port, .. } = &drained[0].event {
             assert_eq!(*dst_port, Some(3));
         } else {

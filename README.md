@@ -53,7 +53,7 @@ O último comando mostra o endereço e as contas de demonstração. Na compilaç
 | **Threat feeds** | Listas de IP baixadas e aplicadas pelo daemon |
 | **VPN** | Chaves, certificados e configuração para WireGuard, OpenVPN e IPsec |
 | **Interface Web** | Edição de políticas com diff e confirmação, MFA e perfis de acesso. Funciona sem internet |
-| **Operação** | Histórico de revisões, rollback, log em JSONL, syslog e métricas Prometheus |
+| **Operação** | Histórico de revisões, rollback, registro dos pacotes bloqueados, log em JSONL, syslog e métricas Prometheus |
 
 ### Limitações atuais
 
@@ -62,7 +62,7 @@ O último comando mostra o endereço e as contas de demonstração. Na compilaç
 - **Inspeção L7:** existe só como ferramenta de teste (`dpi test`). Ainda não filtra tráfego real.
 - **Threat feeds:** listas de domínios, hosts e JA3 são ignoradas.
 - **Objetos `fqdn`, `geo_country` e `interface_net`:** são aceitos, mas ainda não correspondem a nenhum endereço.
-- **Logs por pacote:** os bloqueios aparecem nos contadores, mas não como eventos individuais.
+- **Eventos:** aparecem em `detona events` e nos arquivos de log, mas ainda não na interface Web.
 - **`/metrics`:** não exige autenticação.
 
 O que falta em cada fase está no [roadmap](./docs/roadmap.md).
@@ -148,6 +148,7 @@ Os comandos que leem a configuração usam `-c <arquivo>`. `detona <comando> --h
 | `sudo detona apply` | Aplica e pede confirmação |
 | `sudo detona confirm` | Confirma a partir de outra sessão, com o daemon rodando |
 | `sudo detona rollback` | Volta à revisão confirmada anterior |
+| `sudo detona events` | Mostra os últimos eventos, com os pacotes bloqueados e o motivo |
 | `sudo detona bans --unban <ip>` | Desfaz um bloqueio automático. Sem `--unban`, lista os bloqueados |
 | `detona vpn peer-add <nome>` | Cria um cliente WireGuard, com QR Code |
 | `detona vpn openvpn <túnel> add-client <nome>` | Emite um perfil `.ovpn` |

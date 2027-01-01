@@ -7,7 +7,9 @@ use color_eyre::eyre::{WrapErr, eyre};
 use detona_backend::{ApplyReport, NftablesBackend, NftablesCompiler};
 use detona_core::FirewallConfig;
 use detona_daemon::{IpcRequest, ipc};
-use detona_obs::{ApplyStatus, RevisionManager, SafeApplyController, SafeApplyOptions};
+use detona_obs::{
+    ApplyStatus, EventRecord, RevisionManager, SafeApplyController, SafeApplyOptions, SecurityEvent,
+};
 use std::io::{self, BufRead, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -329,4 +331,70 @@ pub(crate) fn bans(unban: Option<IpAddr>, socket: &Path) -> Result<ExitCode> {
         _ => println!("No address is blocked."),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn events(limit: usize, socket: &Path, json: bool) -> Result<ExitCode> {
+    let data = request(socket, &IpcRequest::Events { limit })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&data)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let events: Vec<EventRecord> = serde_json::from_value(data)?;
+    if events.is_empty() {
+        println!("No events yet.");
+    }
+    for record in &events {
+        // Not `println!`: the output is often piped to `head` or `grep -q`.
+        say(&describe(record));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn describe(record: &EventRecord) -> String {
+    let time = record
+        .timestamp
+        .with_timezone(&chrono::Local)
+        .format("%H:%M:%S");
+    let text = match &record.event {
+        SecurityEvent::Traffic {
+            src_ip,
+            dst_ip,
+            protocol,
+            src_port,
+            dst_port,
+            action,
+            reason,
+            in_iface,
+            out_iface,
+            packets,
+            ..
+        } => {
+            let end = |ip: &IpAddr, port: &Option<u16>| match port {
+                Some(port) => std::net::SocketAddr::new(*ip, *port).to_string(),
+                None => ip.to_string(),
+            };
+            let path = match (in_iface, out_iface) {
+                (Some(i), Some(o)) => format!(" {i}>{o}"),
+                (Some(i), None) => format!(" {i}"),
+                (None, Some(o)) => format!(" >{o}"),
+                (None, None) => String::new(),
+            };
+            let count = if *packets > 1 {
+                format!(" x{packets}")
+            } else {
+                String::new()
+            };
+            format!(
+                "{:<6} {protocol} {} -> {}{path} [{reason}]{count}",
+                action.to_uppercase(),
+                end(src_ip, src_port),
+                end(dst_ip, dst_port),
+            )
+        }
+        SecurityEvent::TrafficSuppressed { packets } => {
+            format!("{packets} more logged packets were not listed")
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    format!("{time} {:<8} {text}", record.msg_id())
 }

@@ -19,7 +19,8 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 const TABLE_NAME: &str = "detona";
-pub(crate) const NFLOG_GROUP: u16 = 10;
+/// Group receiving every logged packet. The prefix carries the reason and the verdict.
+pub const NFLOG_GROUP: u16 = 10;
 const ESTABLISHED: &str =
     "ct state established,related counter accept comment \"detona:established\"";
 
@@ -195,23 +196,30 @@ impl NftablesCompiler {
             ("ip daddr", "threat_out_v4"),
             ("ip6 daddr", "threat_out_v6"),
         ] {
-            writeln!(out, "        {matcher} @{set} counter log group {NFLOG_GROUP} prefix \"detona:threat \" drop").ok();
+            writeln!(
+                out,
+                "        {matcher} @{set} counter{} drop",
+                log_clause("threat", Action::Drop)
+            )
+            .ok();
         }
         // Link-local sources are bogons, yet neighbor discovery depends on them.
         writeln!(out, "        {NEIGHBOR_DISCOVERY}").ok();
+        let log = drop_log(config, "bogon");
         for z in &bogon_zones {
             let set_name = zone_set_name(z);
             writeln!(
                 out,
-                "        iifname @{set_name} ip saddr @bogons_v4 counter drop"
+                "        iifname @{set_name} ip saddr @bogons_v4 counter{log} drop"
             )
             .ok();
             writeln!(
                 out,
-                "        iifname @{set_name} ip6 saddr @bogons_v6 counter drop"
+                "        iifname @{set_name} ip6 saddr @bogons_v6 counter{log} drop"
             )
             .ok();
         }
+        let log = drop_log(config, "rpf");
         for zone in &config.zones {
             let route = match zone.rpf_mode {
                 RpfMode::Disabled => continue,
@@ -221,15 +229,16 @@ impl NftablesCompiler {
             let zset = zone_set_name(&zone.name);
             writeln!(
                 out,
-                "        iifname @{zset} {route} counter drop comment \"detona:rpf={zset}\""
+                "        iifname @{zset} {route} counter{log} drop comment \"detona:rpf={zset}\""
             )
             .ok();
         }
         if config.system.drop_anomalies {
-            writeln!(out, "        tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter drop comment \"detona:anomaly=null\"").ok();
-            writeln!(out, "        tcp flags & (fin|psh|urg) == fin|psh|urg counter drop comment \"detona:anomaly=xmas\"").ok();
-            writeln!(out, "        tcp flags & (syn|fin) == syn|fin counter drop comment \"detona:anomaly=synfin\"").ok();
-            writeln!(out, "        tcp flags & (syn|rst) == syn|rst counter drop comment \"detona:anomaly=synrst\"").ok();
+            let log = drop_log(config, "anomaly");
+            writeln!(out, "        tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter{log} drop comment \"detona:anomaly=null\"").ok();
+            writeln!(out, "        tcp flags & (fin|psh|urg) == fin|psh|urg counter{log} drop comment \"detona:anomaly=xmas\"").ok();
+            writeln!(out, "        tcp flags & (syn|fin) == syn|fin counter{log} drop comment \"detona:anomaly=synfin\"").ok();
+            writeln!(out, "        tcp flags & (syn|rst) == syn|rst counter{log} drop comment \"detona:anomaly=synrst\"").ok();
         }
         writeln!(out, "    }}").ok();
 
@@ -418,7 +427,13 @@ impl NftablesCompiler {
             let zset = zone_set_name(&zone.name);
             let scope = [format!("iifname @{zset}"), format!("oifname @{zset}")];
             let comment = format!("detona:intra_{zset}");
-            for line in verdict_lines(&scope, None, zone.intra_zone_action, "", &comment) {
+            let action = zone.intra_zone_action;
+            let log = if config.defaults.log_default_deny && action != Action::Accept {
+                log_clause("intra_zone", action)
+            } else {
+                String::new()
+            };
+            for line in verdict_lines(&scope, None, action, &log, &comment) {
                 writeln!(out, "        {line}").ok();
             }
         }
@@ -488,17 +503,48 @@ fn write_conntrack(out: &mut String, config: &FirewallConfig) {
         return;
     }
     writeln!(out, "        {ESTABLISHED}").ok();
-    writeln!(out, "        ct state invalid counter drop").ok();
+    writeln!(
+        out,
+        "        ct state invalid counter{} drop",
+        drop_log(config, "invalid_state")
+    )
+    .ok();
     if ct.strict_tcp {
-        writeln!(out, "        ct state new tcp flags & (fin|syn|rst|ack) != syn counter drop comment \"detona:strict_tcp\"").ok();
+        writeln!(out, "        ct state new tcp flags & (fin|syn|rst|ack) != syn counter{} drop comment \"detona:strict_tcp\"", drop_log(config, "strict_tcp")).ok();
     }
     for (ip, _, family) in FAMILIES {
         writeln!(
             out,
-            "        ct state new add @ct_src_{family} {{ {ip} saddr ct count over {} }} counter drop comment \"detona:max_per_src\"",
-            ct.max_sessions_per_src_ip
+            "        ct state new add @ct_src_{family} {{ {ip} saddr ct count over {} }} counter{} drop comment \"detona:max_per_src\"",
+            ct.max_sessions_per_src_ip,
+            drop_log(config, "max_per_src")
         )
         .ok();
+    }
+}
+
+/// Renders the `log` statement read back by [`parse_log_prefix`], with a leading space.
+pub(crate) fn log_clause(reason: &str, action: Action) -> String {
+    let verdict = match action {
+        Action::Accept => "accept",
+        Action::Drop => "drop",
+        Action::Reject { .. } => "reject",
+    };
+    format!(" log group {NFLOG_GROUP} prefix \"detona:{reason}:{verdict}\"")
+}
+
+/// Splits the prefix of a logged packet into its reason, such as `id=100` or `threat`, and verdict.
+#[must_use]
+pub fn parse_log_prefix(prefix: &str) -> Option<(&str, &str)> {
+    prefix.strip_prefix("detona:")?.rsplit_once(':')
+}
+
+/// Like [`log_clause`] for the built-in drops, which follow `defaults.log_default_deny`.
+fn drop_log(config: &FirewallConfig, reason: &str) -> String {
+    if config.defaults.log_default_deny {
+        log_clause(reason, Action::Drop)
+    } else {
+        String::new()
     }
 }
 
@@ -506,7 +552,7 @@ fn write_conntrack(out: &mut String, config: &FirewallConfig) {
 fn write_default_action(out: &mut String, config: &FirewallConfig, chain: &str) {
     let action = config.defaults.action;
     let log = if config.defaults.log_default_deny && action != Action::Accept {
-        format!(" log group {NFLOG_GROUP} prefix \"detona:default_{chain} \"")
+        log_clause(&format!("default_{chain}"), action)
     } else {
         String::new()
     };
@@ -1113,7 +1159,7 @@ log = true
         assert!(script.contains("set zone_WAN {"));
         assert!(script.contains("set bogons_v4 {"));
         // Link-local neighbor discovery must be accepted before its sources are dropped as bogons
-        assert!(script.find("detona:ndp") < script.find("@bogons_v6 counter drop"));
+        assert!(script.find("detona:ndp") < script.find("ip6 saddr @bogons_v6"));
         // NAT rules (prerouting DNAT + Hairpin + postrouting Masquerade + auto filter)
         assert!(script.contains("dnat ip to 10.20.0.10:8443"));
         assert!(script.contains("comment \"detona:nat_hairpin=2\""));
@@ -1127,11 +1173,9 @@ log = true
             "iifname @zone_VPN_MGMT tcp dport 8443 counter accept comment \"detona:web_ui\""
         ));
         // Policy counter + NFLOG group 10
-        assert!(
-            script.contains(
-                "log group 10 prefix \"detona:id=100 \" accept comment \"detona:id=100\""
-            )
-        );
+        assert!(script.contains(
+            "log group 10 prefix \"detona:id=100:accept\" accept comment \"detona:id=100\""
+        ));
     }
 
     #[test]

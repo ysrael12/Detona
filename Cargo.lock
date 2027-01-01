@@ -873,6 +873,7 @@ version = "0.6.0"
 dependencies = [
  "chrono",
  "detona-core",
+ "etherparse",
  "ipnet",
  "libc",
  "serde",

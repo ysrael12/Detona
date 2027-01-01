@@ -1,8 +1,9 @@
 //! `nft` chains for DoS protection, Multi-WAN steering, and QoS classification (Specs 09, 11, 12).
 
-use crate::nftables::{NFLOG_GROUP, zone_set_name};
+use crate::nftables::{log_clause, zone_set_name};
 use detona_core::{
-    DosAction, DosPolicy, FirewallConfig, IpMatch, Protocol, QosConfig, RoutingConfig, WanSelection,
+    Action, DosAction, DosPolicy, FirewallConfig, IpMatch, Protocol, QosConfig, RoutingConfig,
+    WanSelection,
 };
 use ipnet::IpNet;
 use std::fmt::Write;
@@ -70,16 +71,14 @@ fn write_dos_policy(out: &mut String, i: usize, policy: &DosPolicy, essential: &
             writeln!(rules, "        {ip} saddr {} return", net.trunc()).ok();
         }
 
-        let verdict = |action: DosAction| {
-            let log = format!("log group {NFLOG_GROUP} prefix \"detona:dos \"");
-            match action {
-                DosAction::LogOnly => format!("counter {log}"),
-                DosAction::DropExcess => "counter drop".to_owned(),
-                DosAction::AutoBan => format!(
-                    "add @autobanned_{family} {{ {ip} saddr timeout {}s }} counter {log} drop",
-                    policy.auto_ban_secs
-                ),
-            }
+        let verdict = |action: DosAction| match action {
+            DosAction::LogOnly => format!("counter{}", log_clause("dos", Action::Accept)),
+            DosAction::DropExcess => "counter drop".to_owned(),
+            DosAction::AutoBan => format!(
+                "add @autobanned_{family} {{ {ip} saddr timeout {}s }} counter{} drop",
+                policy.auto_ban_secs,
+                log_clause("dos", Action::Drop)
+            ),
         };
         let icmp = if family == "v4" { "icmp" } else { "ipv6-icmp" };
         for (name, matcher, limit) in [

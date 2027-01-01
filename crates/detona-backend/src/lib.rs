@@ -14,7 +14,9 @@ use std::net::IpAddr;
 use thiserror::Error;
 
 pub use dry_run::DryRunBackend;
-pub use nftables::{DYNAMIC_SETS, NftablesBackend, NftablesCompiler};
+pub use nftables::{
+    DYNAMIC_SETS, NFLOG_GROUP, NftablesBackend, NftablesCompiler, parse_log_prefix,
+};
 
 /// Errors raised by enforcement backends during check, apply, or teardown.
 #[derive(Debug, Error)]

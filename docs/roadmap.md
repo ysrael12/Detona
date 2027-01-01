@@ -55,7 +55,8 @@ Este roadmap registra de forma **100% fiel ao código** o que já funciona de po
 - [ ] **Módulo 11 — Limiters de Teto Individual por IP & Medição DSCP:** a fila já divide a banda de forma justa (`fq_codel` por fluxo, `cake dual-srchost` por cliente), mas falta teto máximo individual de kbps por IP de cliente e validação em kernel real da remarcação DSCP.
 - [x] **Módulo 12 — Multi-WAN & SD-WAN ([Spec 12](./specs/12-routing-multiwan-sdwan.md)):** sondas paralelas por gateway saindo pelo próprio uplink (`SO_BINDTODEVICE` + `SO_MARK`), histerese anti-flapping, tabelas PBR, failover por tier, balanceamento por peso, menor latência e stickiness via `ct mark`.
 - [x] **Módulo 13 — Telemetria Base, Logs & TUI ([Spec 13](./specs/13-observability-config-tui.md)):** `EventPipeline` non-blocking com drenagem graciosa no shutdown, `JsonlRotatingSink`, Syslog RFC 5424 UDP, `/metrics` Prometheus alimentado por contadores reais do kernel/`nf_conntrack_count` e TUI `detona dashboard` em 6 abas.
-- [ ] **Módulo 13 — Streaming `NFLOG` por Pacote & TUI Conectada ao Daemon:** as regras `nft` já emitem `log group 10`, mas falta o leitor Netlink `NFLOG` no `detonad` para registrar eventos individuais de tráfego; e `detona dashboard` ainda abre snapshot local estático em vez de consultar `/run/detona/detonad.sock` ao vivo.
+- [x] **Módulo 13 — Logs por pacote (`NFLOG`):** o `detonad` lê o grupo 10 por netlink, agrupa pacotes iguais a cada segundo, limita a 200 fluxos por segundo e grava em `traffic.jsonl`, separado da auditoria. Consulta com `detona events`.
+- [ ] **Módulo 13 — TUI e Web UI ao vivo:** `detona dashboard` ainda abre um snapshot local em vez de consultar o daemon, e a Web UI não mostra eventos.
 
 ---
 

@@ -14,7 +14,7 @@ use ipnet::{IpNet, IpSubnets, Ipv4Subnets, Ipv6Subnets};
 use std::fmt::Write;
 use std::net::IpAddr;
 
-use crate::nftables::{NFLOG_GROUP, zone_set_name};
+use crate::nftables::{log_clause, zone_set_name};
 
 const TCP: u8 = 6;
 const UDP: u8 = 17;
@@ -216,7 +216,7 @@ fn lower<'a>(
     }
 
     let log_clause = if *log {
-        format!(" log group {NFLOG_GROUP} prefix \"detona:id={id} \"")
+        log_clause(&format!("id={id}"), *action)
     } else {
         String::new()
     };

@@ -7,6 +7,7 @@ pub mod ipc;
 mod probes;
 mod shaper;
 mod telemetry;
+mod traffic;
 
 pub use events::audit_observer;
 pub use feeds::FeedsConfig;
@@ -141,6 +142,7 @@ impl DaemonSupervisor {
         workers.spawn(ipc::serve(ipc, Arc::clone(&self), stopped.clone()));
         workers.spawn(telemetry::run(Arc::clone(&self), stopped.clone()));
         workers.spawn(probes::run(Arc::clone(&self), stopped.clone()));
+        workers.spawn(traffic::run(Arc::clone(&self), stopped.clone()));
         workers.spawn(shaper::run(Arc::clone(&self), stopped.clone()));
         if let Some(cfg) = self.config.feeds.clone() {
             workers.spawn(feeds::run(cfg, Arc::clone(&self), stopped));
