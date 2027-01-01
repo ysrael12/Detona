@@ -193,6 +193,20 @@ fn read_trimmed(path: &Path) -> Option<String> {
     }
 }
 
+/// Returns the name of the interface with kernel index `index`, if it still exists.
+#[must_use]
+pub fn interface_name(index: u32) -> Option<String> {
+    let mut name = [0 as libc::c_char; libc::IF_NAMESIZE];
+    // SAFETY: the buffer has the `IF_NAMESIZE` bytes the function may write.
+    let found = unsafe { libc::if_indextoname(index, name.as_mut_ptr()) };
+    if found.is_null() {
+        return None;
+    }
+    // SAFETY: on success the buffer holds a NUL-terminated name.
+    let name = unsafe { CStr::from_ptr(name.as_ptr()) };
+    Some(name.to_string_lossy().into_owned())
+}
+
 struct IfAddrsGuard(*mut libc::ifaddrs);
 
 impl Drop for IfAddrsGuard {

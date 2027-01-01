@@ -251,6 +251,6 @@ Limitações conhecidas:
 - O Detona não sobe os túneis WireGuard e IPsec no kernel, nem inicia o processo `openvpn`.
 - Ficaram de fora: `synproxy`, limite de banda por cliente e DPI inline (Spec 10).
 - A remarcação DSCP não foi executada em um kernel real, e a precisão das bandas não foi medida.
-- Com IPv6, a política padrão DROP em `input` bloqueia a descoberta de vizinhos (NDP), a menos que uma regra a libere.
+- `nf_conntrack_max` só pode ser escrito com root real, então não foi exercitado nos laboratórios sem privilégio.
 - Um `apply` local encerrado com `SIGKILL` só é desfeito no próximo início. Com o daemon rodando, o prazo é dele.
 - A unit passou em `systemd-analyze verify`, mas o serviço não foi instalado nem executado pelo systemd.

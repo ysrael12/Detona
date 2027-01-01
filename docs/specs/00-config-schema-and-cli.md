@@ -21,6 +21,7 @@ Definir o contrato único de configuração declarativa (`detona.toml`), a árvo
 | `/var/lib/detona/revisions/` | `0750 root:detona` | Snapshots imutáveis (`<ts>-<sha256>.toml`) para rollback |
 | `/var/lib/detona/feeds/` | `0750 detona:detona` | Cache de Threat Feeds e bases `.mmdb` GeoIP |
 | `/var/log/detona/events.jsonl` | `0640 detona:detona` | Log estruturado rotacionado |
+| `/var/log/detona/traffic.jsonl` | `0640 detona:detona` | Pacotes registrados pelas regras, com rotação própria |
 | `/run/detona/daemon.sock` | `0660 root:detona` | Unix Domain Socket JSON-RPC para CLI/TUI |
 
 ---

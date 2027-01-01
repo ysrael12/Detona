@@ -128,6 +128,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             )
         }
         Commands::Confirm { ipc_socket } => apply::confirm(&ipc_socket),
+        Commands::Events { limit, ipc_socket } => apply::events(limit, &ipc_socket, cli.json),
         Commands::Bans { unban, ipc_socket } => apply::bans(unban, &ipc_socket),
         Commands::Diff { revisions_dir } => run_diff(&config_or_default(), &revisions_dir),
         Commands::Revisions { revisions_dir } => run_revisions(&revisions_dir, cli.json),

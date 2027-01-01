@@ -115,6 +115,11 @@ udp_assured_secs = 120
 icmp_secs = 15
 ```
 
+No kernel (`NftablesBackend`):
+- `strict_tcp` e `max_sessions_per_src_ip` são regras em `input` e `forward`. A contagem por origem recomeça a cada `apply`.
+- `max_sessions` e os tempos são escritos em `net.netfilter.nf_conntrack_*`, portanto valem para o host inteiro. Um `teardown` no mesmo processo devolve os valores anteriores.
+- Valores zero são recusados na validação: o kernel os leria como "sem limite" ou "expira na hora".
+
 ---
 
 ## 5. Critérios de Aceite & Testes

@@ -21,6 +21,13 @@ Garantir operação segura, auditável e transparente de um firewall de borda em
   2. **Syslog remoto (RFC 5424 over UDP/TCP/TLS)** para SIEM (Wazuh, Graylog, Elastic);
   3. **Prometheus Exporter** (`/metrics` na interface `MGMT`): `detona_packets_total{zone,action,rule_id}`, `detona_bytes_total`, `detona_conntrack_sessions`, `detona_gateway_rtt_ms{gateway}`, `detona_dos_bans_active`.
 
+**Pacotes na prática (`v0.6`):** o daemon lê o grupo NFLOG 10 e gera um evento `traffic` com origem, destino, interfaces, ação e motivo.
+- Políticas registram com `log = true`. A ação padrão e os descartes embutidos (`rpf`, `bogon`, `anomaly`, `invalid_state`, `strict_tcp`, `max_per_src`, `intra_zone`) seguem `defaults.log_default_deny`. Feeds e limites de DoS sempre registram; origens já bloqueadas, nunca.
+- Pacotes que só diferem na porta de origem viram um evento com `packets`. São no máximo 200 fluxos por segundo; o excedente vira um `traffic_suppressed`, cuja contagem é um mínimo.
+- Esses eventos vão para `traffic.jsonl`, para que uma varredura não empurre a auditoria para fora de `events.jsonl`.
+- Só um programa lê cada grupo: com `ulogd` no grupo 10, o daemon avisa e tenta de novo a cada 30 s.
+- `detona events` mostra os últimos 1.000 eventos, guardados em memória.
+
 ### 2.2 Config Manager, Diff & Anti-Lockout (*Dead-Man's Switch*)
 - **Validação prévia (`detona validate`):** checa sintaxe TOML, referências de zonas/aliases/schedules, conflitos de NAT, `ip_forward` e uRPF.
 - **Diff legível (`detona diff`):** exibe exatamente quais políticas, sets e regras NAT serão adicionadas, removidas ou alteradas antes do commit.

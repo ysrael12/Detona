@@ -51,6 +51,8 @@ pub(crate) struct EventSink {
     events: Arc<EventPipeline>,
     metrics: Arc<MetricsRegistry>,
     log: JsonlRotatingSink,
+    /// Traffic rotates on its own, so a flood cannot push audit records out of the event log.
+    traffic_log: JsonlRotatingSink,
     syslog_target: Option<SocketAddr>,
     syslog: Option<UdpSocket>,
     backlog: VecDeque<EventRecord>,
@@ -61,10 +63,13 @@ pub(crate) struct EventSink {
 
 impl EventSink {
     pub(crate) fn new(sup: &DaemonSupervisor) -> Self {
+        let path = &sup.config.event_log_path;
+        let sink = |path| JsonlRotatingSink::new(path, LOG_MAX_BYTES, LOG_FILES);
         Self {
             events: Arc::clone(&sup.events),
             metrics: Arc::clone(&sup.state.metrics),
-            log: JsonlRotatingSink::new(&sup.config.event_log_path, LOG_MAX_BYTES, LOG_FILES),
+            log: sink(path.clone()),
+            traffic_log: sink(path.with_file_name("traffic.jsonl")),
             syslog_target: sup.config.syslog_udp_target,
             syslog: None,
             backlog: VecDeque::new(),
@@ -117,7 +122,13 @@ impl EventSink {
             self.backlog.push_back(record);
         }
         while let Some(record) = self.backlog.front() {
-            if let Err(err) = self.log.write_event(record) {
+            let log = match record.event {
+                SecurityEvent::Traffic { .. } | SecurityEvent::TrafficSuppressed { .. } => {
+                    &self.traffic_log
+                }
+                _ => &self.log,
+            };
+            if let Err(err) = log.write_event(record) {
                 self.failures += 1;
                 if !self.failing {
                     eprintln!("detonad: cannot write the event log, will keep trying: {err}");

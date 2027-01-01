@@ -87,8 +87,8 @@ past = { kind = "one_time", start = "2020-01-01T00:00:00", end = "2020-01-02T00:
 
 /// Rule bodies; IDs follow the array order starting at 1.
 const RULES: &[(&str, &str)] = &[
-    // IPv6 needs neighbor discovery, which is ordinary input traffic for both interpreters.
-    ("accept", "protocol = \"icmpv6\""),
+    // No rule allows ICMPv6: the IPv6 cases only work if neighbor discovery is always accepted.
+    ("accept", "protocol = \"icmp\""),
     (
         "drop",
         "floating = true\nprotocol = \"tcp\"\ndestination_port = { start = 2000, end = 2000 }",
@@ -344,8 +344,8 @@ fn build_lab() {
         ip -n lan link set lo up; ip -n lan link set e0 up; ip -n wan link set e1 up
         ip -n lan route add default via 10.0.0.1; ip -n lan route add default via 2001:db8:1::1
         ip -n wan route add default via 10.9.0.1; ip -n wan route add default via 2001:db8:9::1
-        echo 1 > /proc/sys/net/ipv4/ip_forward
-        echo 1 > /proc/sys/net/ipv6/conf/all/forwarding");
+        echo 0 > /proc/sys/net/ipv4/ip_forward
+        echo 0 > /proc/sys/net/ipv6/conf/all/forwarding");
 }
 
 #[test]
@@ -462,4 +462,89 @@ fn kernel_loads_the_edge_example() {
     let cfg = FirewallConfig::from_file(std::path::Path::new(example)).unwrap();
     assert!(!cfg.vpn.ipsec.is_empty(), "the example must cover IPsec");
     NftablesBackend::new().apply(&cfg).unwrap();
+}
+
+#[test]
+fn kernel_enforces_zone_and_conntrack_settings() {
+    if !enter_sandbox("kernel_enforces_zone_and_conntrack_settings") {
+        return;
+    }
+    build_lab();
+    let sysctl = |key: &str| {
+        let raw = std::fs::read_to_string(format!("/proc/sys/net/{key}")).unwrap();
+        raw.trim().to_owned()
+    };
+    let _gateway = Server::start(&[]);
+    // Opened before connection tracking starts, so the kernel never sees its SYN.
+    let mut client = Command::new("ip")
+        .args(["netns", "exec", "lan", "bash", "-c"])
+        .arg("exec 3<>/dev/tcp/10.0.0.1/2001; echo open; read -r _; echo late >&3; sleep 1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(client.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "open");
+
+    let mut cfg = config();
+    cfg.conntrack.max_sessions_per_src_ip = 3;
+    cfg.conntrack.udp_unreplied_secs = 17;
+    let mut backend = NftablesBackend::new();
+    let established = sysctl("netfilter/nf_conntrack_tcp_timeout_established");
+    backend.apply(&cfg).unwrap();
+
+    assert_eq!(sysctl("ipv4/ip_forward"), "1");
+    assert_eq!(sysctl("ipv6/conf/all/forwarding"), "1");
+    assert_eq!(sysctl("netfilter/nf_conntrack_udp_timeout"), "17");
+    assert_eq!(
+        sysctl("netfilter/nf_conntrack_tcp_timeout_established"),
+        "3600"
+    );
+
+    let hits = |comment: &str| -> u64 {
+        let out = Command::new("nft")
+            .args(["list", "table", "inet", "detona"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains(&format!("\"{comment}\"")))
+            .filter_map(|l| {
+                l.split("packets ")
+                    .nth(1)?
+                    .split(' ')
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .sum()
+    };
+    client.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    client.wait().unwrap();
+    assert!(hits("detona:strict_tcp") > 0);
+
+    // The fourth concurrent session of one source is refused, the first three are not.
+    sh("ip netns exec lan bash -c '
+          for i in 1 2 3; do exec {fd}<>/dev/tcp/10.0.0.1/2001; done
+          ! timeout 1 bash -c \"exec 9<>/dev/tcp/10.0.0.1/2001\" 2>/dev/null'");
+    assert!(hits("detona:max_per_src") > 0);
+
+    // The address lives behind g1, so strict mode refuses it on g0. A route makes it legitimate.
+    let spoof = "ip -n lan addr replace 10.9.0.77/32 dev e0
+        ip netns exec lan ping -c1 -W1 -I 10.9.0.77 10.0.0.1 >/dev/null";
+    assert_eq!(hits("detona:rpf=zone_LAN"), 0);
+    sh(&format!("! ( {spoof} )"));
+    assert!(hits("detona:rpf=zone_LAN") > 0);
+    sh(&format!("ip route add 10.9.0.77/32 dev g0; {spoof}"));
+
+    backend.teardown().unwrap();
+    assert_eq!(sysctl("ipv4/ip_forward"), "0");
+    assert_eq!(
+        sysctl("netfilter/nf_conntrack_tcp_timeout_established"),
+        established
+    );
 }

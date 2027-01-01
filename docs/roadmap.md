@@ -29,11 +29,12 @@ Este roadmap registra de forma **100% fiel ao código** o que já funciona de po
 
 ---
 
-## Fase 2 — Enforcement Real de Borda (`nftables` + NAT + WireGuard + Bootstrap TUI) (Parcial — faltam NDP IPv6 e subida de túnel)
+## Fase 2 — Enforcement Real de Borda (`nftables` + NAT + WireGuard + Bootstrap TUI) (Parcial — falta subida de túnel)
 *Objetivo: gateway funcional com bloqueio real no kernel, NAT, acesso via VPN e rollback seguro.*
 
 - [x] **Módulo 06 ([Enforcement Backends](./specs/06-enforcement-backends.md)):** `EnforcementBackend`, `DryRunBackend` e `NftablesCompiler`/`NftablesBackend` isolados em `table inet detona` (ADR-0002), sem `flush ruleset` global, falhando em vez de ampliar regras não suportadas, preservando sets dinâmicos em reloads e lendo contadores JSON do kernel.
-- [ ] **IPv6 NDP essencial automático em `input`:** com `defaults.action = Drop`, a chain `input` ainda bloqueia ICMPv6 Neighbor/Router Discovery (tipos 133–136) se o operador não criar regra explícita.
+- [x] **IPv6 NDP essencial automático em `input`:** ICMPv6 Neighbor/Router Discovery (tipos 133–136) com hop limit 255 é sempre aceito, inclusive em zonas com `block_bogons`.
+- [x] **Opções de sistema aplicadas no kernel:** encaminhamento IPv4/IPv6, `rpf_mode` por zona e os limites e tempos de `[conntrack]` passam a valer no `apply` e voltam atrás no rollback.
 - [x] **Módulo 07 ([NAT & Port Forwarding](./specs/07-nat-and-port-forwarding.md)):** Masquerade, SNAT, PortForward/DNAT com `auto_filter_rule` + Hairpin NAT e 1:1 NAT compilados para `prerouting_nat`/`postrouting_nat`.
 - [x] **Módulo 15 — Provisionamento WireGuard ([VPN Gateway](./specs/15-vpn-wireguard-and-remote-access.md)):** geração nativa X25519 (`x25519-dalek`), segredo `0600` e perfis split-tunnel `.conf` + QR Code Unicode (`detona setup` e `detona vpn peer-add`).
 - [x] **Módulo 16 — TUI Setup Wizard & Auth/MFA ([Web UI, Auth & TUI](./specs/16-web-ui-auth-mfa-and-tui-wizard.md)):** `detona setup` gerando config, certificado TLS autoassinado, `auth.db` (`0600`, Argon2id + TOTP RFC 6238 anti-replay + 8 recovery codes persistidos atomicamente + lockout no login e no MFA) e chaves WireGuard prontas para o `detonad`.
@@ -50,11 +51,12 @@ Este roadmap registra de forma **100% fiel ao código** o que já funciona de po
 - [x] **Módulo 09 — DoS & Port-Scan no Kernel ([DoS & Rate Limiting](./specs/09-dos-and-rate-limiting.md)):** `[[dos]]` em IPv4 e IPv6 com limites de SYN/UDP/ICMP flood, conexões simultâneas, port scan vertical e host sweep horizontal via sets do kernel + `@autobanned_v4`/`@autobanned_v6`, allowlist automática de peers críticos e `detona bans [--unban]`.
 - [ ] **Módulo 09 — `synproxy`:** mitigação TCP `synproxy` prevista na Spec 09 ainda não implementada.
 - [ ] **Módulo 10 — DPI L7 Inline (`NFQUEUE`) & App/DNS/SNI Filtering ([Spec 10](./specs/10-dpi-app-control-dns-sni.md)):** `crates/detona-dpi` (zero `unsafe`, `DomainSuffixTrie`, parsers DNS RFC 1035, TLS SNI/ALPN/JA3, HTTP/1.x, SSH, BitTorrent e `DpiInspector`) existe apenas como biblioteca usada por `detona dpi test`. **Falta:** worker `NFQUEUE` (`queue bypass` + offload `ct mark`) no `detonad`, seção `[dpi]`/`inspect_profile` nas políticas `nftables`, integração com feeds de domínio/JA3 e DNS Sinkhole.
-- [x] **Módulo 11 — Traffic Shaping & QoS ([Spec 11](./specs/11-traffic-shaping-qos.md)):** `[qos]` reconciliado continuamente pelo `detonad` com Linux `tc` (HTB + FQ_CoDel ou CAKE) e classificação `fwmark`/DSCP no `nftables`.
-- [ ] **Módulo 11 — Limiters de Teto Individual por IP & Medição DSCP:** `PerClient` distribui banda de forma justa (`fq_codel`/`cake dual-srchost`), mas falta teto máximo individual de kbps por IP de cliente e validação em kernel real da remarcação DSCP.
+- [x] **Módulo 11 — Traffic Shaping & QoS ([Spec 11](./specs/11-traffic-shaping-qos.md)):** `[qos]` reconciliado continuamente pelo `detonad` com Linux `tc` (HTB + FQ_CoDel ou CAKE) e classificação por `meta priority`/DSCP no `nftables`.
+- [ ] **Módulo 11 — Limiters de Teto Individual por IP & Medição DSCP:** a fila já divide a banda de forma justa (`fq_codel` por fluxo, `cake dual-srchost` por cliente), mas falta teto máximo individual de kbps por IP de cliente e validação em kernel real da remarcação DSCP.
 - [x] **Módulo 12 — Multi-WAN & SD-WAN ([Spec 12](./specs/12-routing-multiwan-sdwan.md)):** sondas paralelas por gateway saindo pelo próprio uplink (`SO_BINDTODEVICE` + `SO_MARK`), histerese anti-flapping, tabelas PBR, failover por tier, balanceamento por peso, menor latência e stickiness via `ct mark`.
 - [x] **Módulo 13 — Telemetria Base, Logs & TUI ([Spec 13](./specs/13-observability-config-tui.md)):** `EventPipeline` non-blocking com drenagem graciosa no shutdown, `JsonlRotatingSink`, Syslog RFC 5424 UDP, `/metrics` Prometheus alimentado por contadores reais do kernel/`nf_conntrack_count` e TUI `detona dashboard` em 6 abas.
-- [ ] **Módulo 13 — Streaming `NFLOG` por Pacote & TUI Conectada ao Daemon:** as regras `nft` já emitem `log group 10`, mas falta o leitor Netlink `NFLOG` no `detonad` para registrar eventos individuais de tráfego; e `detona dashboard` ainda abre snapshot local estático em vez de consultar `/run/detona/detonad.sock` ao vivo.
+- [x] **Módulo 13 — Logs por pacote (`NFLOG`):** o `detonad` lê o grupo 10 por netlink, agrupa pacotes iguais a cada segundo, limita a 200 fluxos por segundo e grava em `traffic.jsonl`, separado da auditoria. Consulta com `detona events`.
+- [ ] **Módulo 13 — TUI e Web UI ao vivo:** `detona dashboard` ainda abre um snapshot local em vez de consultar o daemon, e a Web UI não mostra eventos.
 
 ---
 

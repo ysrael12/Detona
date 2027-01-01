@@ -59,7 +59,8 @@ done
 ip -n isp2 addr add fd00:2::9/64 dev eth0 nodad
 ip -n isp2 addr add 10.2.0.7/24 dev eth0
 ip route add default via 10.1.0.2
-sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2
+# O pior ponto de partida: o Detona precisa ligar o encaminhamento e afrouxar o filtro na WAN.
+sysctl -qw net.ipv4.ip_forward=0 net.ipv4.conf.all.rp_filter=1
 
 cat > "${T}/server.py" <<'P'
 import selectors, socket, sys
@@ -129,13 +130,14 @@ enable_ipv4_forwarding = true
 enable_ipv6_forwarding = false
 [defaults]
 action = { type = "drop" }
-log_default_deny = false
+log_default_deny = true
 [[zones]]
 name = "LAN"
 members = ["w0"]
 [[zones]]
 name = "WAN"
 members = ["w1", "w2"]
+rpf_mode = "loose"
 block_bogons = false
 [[zones]]
 name = "VPN"
@@ -269,6 +271,26 @@ ip link set w1 up
 until_ok 20 via isp1 8080 || fail "rota do isp1 não foi refeita depois da queda da interface"
 pass "rota refeita depois da queda da interface"
 grep -q '"to":"Down"' "${T}/events.jsonl" || fail "transição não registrada"
+
+echo "== Logs por pacote"
+events() { "${DETONA_BIN}" events --ipc-socket "${SOCK}" "$@"; }
+logged() { events --limit 1000 | grep -qE -- "$1"; }
+get isp2 10.2.0.1 9999 198.18.0.9 >/dev/null
+until_ok 5 logged 'DROP +tcp 198.18.0.9:[0-9]+ -> 10.2.0.1:9999 w2 \[default_input\]' || fail "bloqueio sem evento: $(events)"
+until_ok 5 grep -qs '"dst_port":9999,"action":"drop"' "${T}/traffic.jsonl" || fail "bloqueio fora do arquivo: $(tail -3 "${T}/traffic.jsonl")"
+pass "pacote bloqueado vira evento com origem, destino, interface e motivo"
+ip -n lan addr add 172.20.0.9/32 dev eth0
+get lan 10.0.0.1 9998 172.20.0.9 >/dev/null
+# A rota padrão aceita qualquer origem na WAN; na LAN, em modo strict, a origem falsa é recusada.
+until_ok 5 logged 'DROP +tcp 172.20.0.9:[0-9]+ -> 10.0.0.1:9998 w0 \[rpf\]' || fail "origem falsa sem evento: $(events)"
+pass "origem falsificada vira evento"
+scan isp2 10.2.0.2 10.2.0.1 10000 3000
+until_ok 5 logged 'more logged packets were not listed' || fail "varredura sem limite de eventos"
+until_ok 5 grep -q traffic_suppressed "${T}/traffic.jsonl" || fail "resumo fora do arquivo"
+! grep -q "cannot read packet logs" "${T}/daemon.log" || fail "a leitura dos logs foi interrompida"
+[[ "$(grep -c '"dst_port":1[0-2][0-9][0-9][0-9]' "${T}/traffic.jsonl")" -le 1200 ]] || fail "varredura encheu o log"
+grep -q '"to":"Down"' "${T}/events.jsonl" && ! grep -q '"type":"traffic' "${T}/events.jsonl" || fail "tráfego misturado à auditoria"
+pass "varredura de 3000 portas é resumida e não ocupa o log de auditoria"
 
 echo "== QoS"
 get lan 198.18.0.1 8080 >/dev/null

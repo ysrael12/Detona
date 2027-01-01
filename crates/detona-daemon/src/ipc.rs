@@ -38,6 +38,10 @@ pub enum IpcRequest {
     },
     Confirm,
     Revert,
+    /// The last `limit` events, oldest first.
+    Events {
+        limit: usize,
+    },
     /// Sources blocked by a DoS or port-scan limit.
     Bans,
     Unban {
@@ -231,6 +235,9 @@ fn dispatch(
             .confirm(&actor)
             .map(|id| serde_json::json!({ "revision_id": id }))
             .map_err(text),
+        IpcRequest::Events { limit } => {
+            serde_json::to_value(sup.events.recent(limit)).map_err(|e| e.to_string())
+        }
         IpcRequest::Bans => {
             let counters = control
                 .with_backend(|b| b.read_counters())

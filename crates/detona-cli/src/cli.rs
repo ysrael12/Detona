@@ -153,6 +153,17 @@ pub enum Commands {
         action: WebCommands,
     },
 
+    /// Show the latest events, including packets logged by the rules. Needs the running daemon.
+    Events {
+        /// How many events to show, up to the 1000 kept in memory.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+
+        /// Control socket of the daemon.
+        #[arg(long, default_value = "/run/detona/detonad.sock")]
+        ipc_socket: PathBuf,
+    },
+
     /// Show or lift automatic bans (DoS and port-scan limits). Needs the running daemon.
     Bans {
         /// Address to unblock. Without it, the blocked addresses are listed.
@@ -175,7 +186,7 @@ pub struct DaemonArgs {
     #[arg(long)]
     pub ipc_socket: Option<PathBuf>,
 
-    /// Path to the rotating JSONL security event log [default: /var/log/detona/events.jsonl].
+    /// Path to the rotating JSONL security event log; packets go to `traffic.jsonl` beside it [default: /var/log/detona/events.jsonl].
     #[arg(long)]
     pub event_log: Option<PathBuf>,
 
