@@ -10,11 +10,12 @@ members = [
     "crates/detona-dpi",
     "crates/detona-obs",
     "crates/detona-web",
+    "crates/detona-daemon",
     "crates/detona-cli",
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ysrael12/Detona"
@@ -29,10 +30,11 @@ detona-intel = { path = "crates/detona-intel" }
 detona-dpi = { path = "crates/detona-dpi" }
 detona-obs = { path = "crates/detona-obs" }
 detona-web = { path = "crates/detona-web" }
+detona-daemon = { path = "crates/detona-daemon" }
 
 arc-swap = "1.7"
 argon2 = "0.5"
-axum = { version = "0.8", default-features = false, features = ["json", "tokio", "http1"] }
+axum = { version = "0.8", default-features = false, features = ["form", "json", "query", "tokio", "http1"] }
 base64 = "0.22"
 bitflags = { version = "2.13", features = ["serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
@@ -50,16 +52,22 @@ pcap = "2.5"
 qrcode = { version = "0.14", default-features = false }
 rand = "0.8"
 ratatui = "0.30.2"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 rust-embed = "8"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"
 sha2 = "0.10"
 subtle = "2.6"
 thiserror = "2.0"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+time = "0.3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 toml = "0.8"
+toml_edit = "0.22"
 tower = { version = "0.5", features = ["util"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = { version = "1.8", features = ["derive"] }
 

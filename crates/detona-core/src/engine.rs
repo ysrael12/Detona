@@ -7,7 +7,9 @@ use crate::nat::validate_nat_rules;
 use crate::objects::{CompiledAddress, CompiledObjects, CompiledService, ScheduleObject};
 use crate::packet::PacketInfo;
 use crate::rules::PolicyRule;
-use crate::types::{Action, Direction, IpMatch, PortRange, Protocol, ZoneName};
+use crate::types::{
+    Action, Direction, IpMatch, PortRange, Protocol, ZoneName, is_valid_interface_name,
+};
 use crate::zones::ZoneRegistry;
 use arc_swap::ArcSwap;
 use chrono::{DateTime, Utc};
@@ -297,10 +299,14 @@ impl CompiledPolicySet {
         errors.extend(nat_errs);
         warnings.extend(nat_warns);
 
-        let (mgmt_errs, mgmt_warns) =
-            validate_management(&cfg.web_ui, &cfg.auth, &cfg.vpn, &zones);
+        let (mgmt_errs, mgmt_warns) = validate_management(&cfg.web_ui, &cfg.auth, &cfg.vpn, &zones);
         errors.extend(mgmt_errs);
         warnings.extend(mgmt_warns);
+        errors.extend(crate::dos::validate_dos(&cfg.dos, &zones));
+        errors.extend(cfg.qos.validate());
+        if let Err(err) = cfg.routing.validate() {
+            errors.push(format!("routing: {err}"));
+        }
 
         let mut seen_ids = HashSet::with_capacity(cfg.policies.len());
         let mut floating_rules: Vec<CompiledRule> = Vec::new();
@@ -325,10 +331,10 @@ impl CompiledPolicySet {
                 ));
             }
             if let Some(iface) = &rule.interface
-                && iface.trim().is_empty()
+                && !is_valid_interface_name(iface)
             {
                 errors.push(format!(
-                    "rule id {} ({}) specifies an empty interface name",
+                    "rule id {} ({}) specifies an empty or invalid interface name",
                     rule.id, rule.name
                 ));
             }
@@ -405,6 +411,25 @@ impl CompiledPolicySet {
                 continue;
             }
 
+            let unreachable_scope = match rule.direction {
+                Some(Direction::Input) => rule.dst_zone.is_some(),
+                Some(Direction::Output) => rule.src_zone.is_some() || rule.interface.is_some(),
+                Some(Direction::Forward) | None => false,
+            };
+            if unreachable_scope {
+                warnings.push(format!(
+                    "rule id {} can never match: input traffic has no dst_zone, and output traffic has no src_zone or interface",
+                    rule.id
+                ));
+            }
+            if rule.direction.is_none() && rule.dst_zone.is_none() && rule.action == Action::Accept
+            {
+                warnings.push(format!(
+                    "rule id {} has no direction, so it also accepts traffic addressed to the firewall itself; set direction to make the intent explicit",
+                    rule.id
+                ));
+            }
+
             let compiled = CompiledRule {
                 id: rule.id,
                 floating: rule.floating,
@@ -452,7 +477,9 @@ impl CompiledPolicySet {
             target_vec.push(compiled);
         }
 
-        if has_forward_policy && !cfg.system.enable_ipv4_forwarding && !cfg.system.enable_ipv6_forwarding
+        if has_forward_policy
+            && !cfg.system.enable_ipv4_forwarding
+            && !cfg.system.enable_ipv6_forwarding
         {
             warnings.push(
                 "forward policies are defined while system.enable_ipv4_forwarding and enable_ipv6_forwarding are both false"
@@ -710,9 +737,9 @@ impl Engine {
             && let Some(zone_cfg) = set.zones.zone(sz)
         {
             if set.conntrack_enabled && zone_cfg.intra_zone_action == Action::Accept {
-                let _ = self
-                    .conntrack
-                    .insert(pkt, None, Some(sz.clone()), Some(dz.clone()), now_secs);
+                let _ =
+                    self.conntrack
+                        .insert(pkt, None, Some(sz.clone()), Some(dz.clone()), now_secs);
             }
             return Decision {
                 action: zone_cfg.intra_zone_action,
@@ -847,7 +874,11 @@ log = true
         assert_eq!(counters[&100].bytes, 60);
 
         // Anti-lockout protects SSH Input on LAN (allow_mgmt_input = true)
-        let mut ssh_in = pkt(Protocol::Tcp, (51000, "192.168.10.10"), (22, "192.168.10.1"));
+        let mut ssh_in = pkt(
+            Protocol::Tcp,
+            (51000, "192.168.10.10"),
+            (22, "192.168.10.1"),
+        );
         ssh_in.direction = Some(Direction::Input);
         ssh_in.interface = Some("eth1".into());
         let d_mgmt = engine.decide_at(&ssh_in, now);
@@ -912,6 +943,7 @@ action = { type = "drop" }
 [[policies]]
 id = 2
 name = "Allow HTTPS (shadowed!)"
+direction = "input"
 protocol = "tcp"
 destination_port = { start = 443, end = 443 }
 action = { type = "accept" }
@@ -920,6 +952,31 @@ action = { type = "accept" }
         let report = cfg.validate_with_warnings().unwrap();
         assert_eq!(report.warnings.len(), 1);
         assert!(report.warnings[0].contains("rule id 2 is shadowed by broader earlier rule id 1"));
+    }
+
+    #[test]
+    fn warns_about_implicit_input_accept_and_impossible_scope() {
+        let mut open = PolicyRule::minimal(1, "open", Action::Accept);
+        let mut impossible = PolicyRule::minimal(2, "impossible", Action::Accept);
+        impossible.direction = Some(Direction::Output);
+        impossible.interface = Some("eth0".to_owned());
+        let mut cfg = FirewallConfig::built_in_example();
+        cfg.policies = vec![open.clone(), impossible];
+        let warnings = cfg.validate_with_warnings().unwrap().warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("rule id 1 has no direction"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("rule id 2 can never match"))
+        );
+
+        open.interface = Some("eth0\" accept #".to_owned());
+        cfg.policies = vec![open];
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

@@ -21,6 +21,10 @@ Avaliar políticas de segurança orientadas a **zonas e direção** (`LAN -> WAN
    3. **Conntrack Fast-Path** (`Established`/`Related` → `Accept`; `Invalid` → `Drop`).
    4. **Zone-to-Zone / Direction Policies** (avaliação ordenada `first-match-wins`).
    5. **Implicit Default Policy** (`Drop` por padrão, configurável para `log_default_deny = true`).
+   **Semântica de direção** (vale para o `Engine` e para o compilador `nftables`):
+   - Sem `direction`, a regra vale em `input`, `forward` e `output`. Uma regra `accept` nessa condição e sem `dst_zone` também libera tráfego para o próprio firewall, e a validação avisa.
+   - Tráfego `input` não tem `dst_zone`; tráfego `output` não tem `src_zone` nem `interface`. Regras que exigem isso nunca casam, e a validação avisa.
+   - `schedule` é avaliado em UTC.
 3. **Compilação & Indexação:** pré-compilar referências de Aliases/Grupos em estruturas rápidas (`IpNetworkTable`, vetores ordenados de `PortRange`) gerando um `CompiledPolicySet` imutável.
 4. **Hot-Reload Lock-Free:** trocar o `CompiledPolicySet` em runtime via `ArcSwap` sem locks bloqueantes por pacote.
 5. **Contadores por Regra:** contabilizar `hits` (`AtomicU64`), `bytes` (`AtomicU64`) e `last_hit_epoch` para auditoria e identificação de regras mortas (*unused rules*).

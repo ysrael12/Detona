@@ -21,43 +21,9 @@ O `detona-daemon` **não deve** depender de root irrestrito para tarefas auxilia
 | `CAP_NET_ADMIN` | Manipular `nftables` (`table inet detona`), `rtnetlink` (rotas/PBR/interfaces), `tc` (QoS), `nf_conntrack` e `NFQUEUE` |
 | `CAP_NET_RAW` | Captura `AF_PACKET` (`observe`/Packet Capture) e envio de SLA probes ICMP/raw bound em interface |
 
-### Unit `systemd` de Referência (`/etc/systemd/system/detona.service`)
+### Unit `systemd`
 
-```ini
-[Unit]
-Description=Detona Edge Firewall Daemon
-After=network-pre.target
-Before=network.target
-Wants=network-pre.target
-
-[Service]
-Type=notify
-User=detona
-Group=detona
-ExecStart=/usr/local/bin/detona daemon --config /etc/detona/detona.toml
-ExecReload=/usr/local/bin/detona apply --no-confirm --config /etc/detona/detona.toml
-Restart=on-failure
-RestartSec=2s
-
-# Privilégios mínimos
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
-NoNewPrivileges=true
-
-# Hardening de filesystem e kernel
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-ReadOnlyPaths=/etc/detona
-ReadWritePaths=/var/lib/detona /var/log/detona /run/detona
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictNamespaces=true
-MemoryDenyWriteExecute=true
-
-[Install]
-WantedBy=multi-user.target
-```
+A unit fica em [`deploy/detonad.service`](../../deploy/detonad.service), com o usuário criado por [`deploy/detona.sysusers.conf`](../../deploy/detona.sysusers.conf). A configuração fica em `/var/lib/detona/detona.toml` porque o daemon grava nela as mudanças confirmadas; `/etc/detona` guarda somente leitura.
 
 > **Invariante de Crash/Restart:** caso o `detona-daemon` reinicie, as regras já carregadas em `table inet detona` permanecem ativas no kernel e a flag `queue bypass` impede perda de conectividade nos fluxos `NFQUEUE` até os workers reconectarem.
 
@@ -108,4 +74,4 @@ Para desenvolvimento rápido e CI sem privilégios elevados (`cargo test`):
 
 1. `cargo test --workspace` passa 100% sem privilégios root em < 10s.
 2. Script `tests/netns/run_all.sh` (executado com `sudo` ou container privilegiado em CI dedicado) sobe a topologia, executa os 9 cenários e limpa todos os namespaces mesmo em caso de falha (`trap cleanup EXIT`).
-3. `systemd-analyze verify detona.service` retorna zero erros.
+3. `systemd-analyze verify deploy/detonad.service` retorna zero erros.

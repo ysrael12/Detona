@@ -263,12 +263,8 @@ pub fn parse_ip_cidr_feed(
 
 fn overlaps_any(candidate: IpNet, protected: &[IpNet]) -> bool {
     protected.iter().any(|excl| match (candidate, *excl) {
-        (IpNet::V4(a), IpNet::V4(b)) => {
-            a.contains(&b.network()) || b.contains(&a.network())
-        }
-        (IpNet::V6(a), IpNet::V6(b)) => {
-            a.contains(&b.network()) || b.contains(&a.network())
-        }
+        (IpNet::V4(a), IpNet::V4(b)) => a.contains(&b.network()) || b.contains(&a.network()),
+        (IpNet::V6(a), IpNet::V6(b)) => a.contains(&b.network()) || b.contains(&a.network()),
         _ => false,
     })
 }
@@ -340,7 +336,12 @@ pub fn parse_ja3_csv_feed(
         if clean.is_empty() || clean.starts_with('#') {
             continue;
         }
-        let first_col = clean.split(',').next().unwrap_or("").trim().to_ascii_lowercase();
+        let first_col = clean
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if first_col.len() == 32 && first_col.bytes().all(|b| b.is_ascii_hexdigit()) {
             hashes.insert(first_col);
             if hashes.len() > max_entries {
@@ -382,8 +383,7 @@ not-an-ip-line
 203.0.113.7
 "#;
         let guard = FeedGuardrails::default();
-        let compiled =
-            parse_ip_cidr_feed("spamhaus", sample, 1000, &guard.always_exclude).unwrap();
+        let compiled = parse_ip_cidr_feed("spamhaus", sample, 1000, &guard.always_exclude).unwrap();
 
         // Two adjacent /25s aggregate into one /24!
         assert_eq!(
@@ -403,7 +403,8 @@ not-an-ip-line
         let domains = parse_domain_feed("urlhaus", hosts, FeedFormat::HostsFile, 100).unwrap();
         assert_eq!(domains, vec!["bad.test", "evil.example.com"]);
 
-        let ja3_csv = "# SSLBL JA3\ne7d705a3286e19ea42f587b344ee6865,2026-01-01,Dridex\ninvalid,foo\n";
+        let ja3_csv =
+            "# SSLBL JA3\ne7d705a3286e19ea42f587b344ee6865,2026-01-01,Dridex\ninvalid,foo\n";
         let hashes = parse_ja3_csv_feed("sslbl", ja3_csv, 100).unwrap();
         assert_eq!(hashes, vec!["e7d705a3286e19ea42f587b344ee6865"]);
     }

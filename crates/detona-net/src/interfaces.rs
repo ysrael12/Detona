@@ -24,6 +24,10 @@ pub enum NetError {
     /// `getifaddrs(3)` system call failed.
     #[error("getifaddrs failed")]
     GetIfAddrs(#[source] std::io::Error),
+
+    /// `ip` or `tc` failed.
+    #[error("`{cmd}` failed: {detail}")]
+    Tool { cmd: String, detail: String },
 }
 
 /// High-level classification of a Linux network interface (Spec 01).
@@ -123,9 +127,10 @@ pub fn list_interfaces() -> Result<Vec<NetworkInterface>, NetError> {
         let is_loopback = (flags & (libc::IFF_LOOPBACK as u32)) != 0;
         let is_up = operstate == "up" || (is_loopback && (flags & (libc::IFF_UP as u32)) != 0);
         let kind = detect_kind(&iface_dir, &name, is_loopback);
-        let rp_filter =
-            read_trimmed(Path::new(&format!("/proc/sys/net/ipv4/conf/{name}/rp_filter")))
-                .and_then(|v| v.parse::<u8>().ok());
+        let rp_filter = read_trimmed(Path::new(&format!(
+            "/proc/sys/net/ipv4/conf/{name}/rp_filter"
+        )))
+        .and_then(|v| v.parse::<u8>().ok());
 
         let (ipv4, ipv6) = addrs_by_iface
             .get(&name)

@@ -1,15 +1,14 @@
 //! In-memory dry-run backend for safe auditing, testing, and Safe Apply verification.
 
-use crate::{ApplyReport, BackendError, EnforcementBackend};
+use crate::{ApplyReport, BackendError, CounterSnapshot, EnforcementBackend};
 use detona_core::{Engine, FirewallConfig};
 use ipnet::IpNet;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::time::Instant;
 
 /// Enforcement backend that keeps compiled policies and dynamic sets purely in memory.
 pub struct DryRunBackend {
     active_config: Option<FirewallConfig>,
-    previous_config: Option<FirewallConfig>,
     engine: Option<Engine>,
     dynamic_sets: HashMap<String, Vec<IpNet>>,
 }
@@ -26,7 +25,6 @@ impl DryRunBackend {
     pub fn new() -> Self {
         Self {
             active_config: None,
-            previous_config: None,
             engine: None,
             dynamic_sets: HashMap::new(),
         }
@@ -69,7 +67,7 @@ impl EnforcementBackend for DryRunBackend {
         let nat_rules_installed = config.nat.iter().filter(|r| r.is_enabled()).count();
         let sets_updated = config.zones.len();
 
-        self.previous_config = self.active_config.replace(config.clone());
+        self.active_config = Some(config.clone());
         self.engine = Some(new_engine);
 
         Ok(ApplyReport {
@@ -82,26 +80,8 @@ impl EnforcementBackend for DryRunBackend {
         })
     }
 
-    fn rollback(&mut self) -> Result<(), BackendError> {
-        let prev = self
-            .previous_config
-            .take()
-            .ok_or(BackendError::NoRollbackSnapshot)?;
-        let restored_engine = Engine::try_from_config(&prev)?;
-        self.active_config = Some(prev);
-        self.engine = Some(restored_engine);
-        Ok(())
-    }
-
-    fn read_counters(&self) -> Result<BTreeMap<u32, (u64, u64)>, BackendError> {
-        let Some(engine) = &self.engine else {
-            return Ok(BTreeMap::new());
-        };
-        Ok(engine
-            .counters_snapshot()
-            .into_iter()
-            .map(|(id, snap)| (id, (snap.packets, snap.bytes)))
-            .collect())
+    fn read_counters(&self) -> Result<Option<CounterSnapshot>, BackendError> {
+        Ok(None)
     }
 
     fn sync_dynamic_set(&mut self, set_name: &str, entries: &[IpNet]) -> Result<(), BackendError> {
@@ -112,7 +92,6 @@ impl EnforcementBackend for DryRunBackend {
 
     fn teardown(&mut self) -> Result<(), BackendError> {
         self.active_config = None;
-        self.previous_config = None;
         self.engine = None;
         self.dynamic_sets.clear();
         Ok(())

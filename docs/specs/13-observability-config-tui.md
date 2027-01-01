@@ -29,7 +29,9 @@ Garantir operação segura, auditável e transparente de um firewall de borda em
   1. Aplica o novo ruleset atomicamente;
   2. Inicia um temporizador de `60s` no daemon;
   3. Se o operador conseguir manter acesso e executar `detona confirm`, a revisão é consolidada;
-  4. Caso contrário (ex.: errou a regra SSH e perdeu acesso remoto), o daemon executa `backend.rollback()` automaticamente ao fim dos `60s` e restaura o acesso!
+  4. Caso contrário (ex.: errou a regra SSH e perdeu acesso remoto), quem aplicou (daemon ou CLI) restaura a última revisão **confirmada em disco** ao fim dos `60s`, tentando de novo se falhar.
+
+**Na prática (`v0.6`):** `apply` usa o daemon quando ele responde no socket; senão, o próprio comando guarda o prazo. Terminal fechado não conta como confirmação, `Ctrl+C` e `SIGTERM` revertem, e `SIGHUP` é ignorado. `rollback` volta à última revisão confirmada com conteúdo diferente da atual.
 
 ### 2.3 TUI Dashboard Unificada (`ratatui`) & Console Setup Wizard
 Evolução direta do `InterfaceSelector` atual para dois modos operacionais em terminal:
@@ -91,6 +93,7 @@ pub enum SecurityEvent {
         revision_id: String,
         action: String, // "apply" | "confirm" | "auto_rollback" | "manual_rollback"
         actor: String,
+        detail: Option<String>, // motivo, quando a reversão falha
     },
 }
 ```
@@ -120,6 +123,6 @@ default_confirm_timeout_secs = 60
 
 ## 5. Critérios de Aceite & Testes
 
-1. **Teste de Dead-Man's Switch:** aplicar configuração simulada com `confirm_timeout = 2s`, não confirmar, e verificar que `backend.rollback()` é chamado automaticamente e registrado como `auto_rollback`.
+1. **Teste de Dead-Man's Switch:** aplicar configuração simulada com `confirm_timeout = 2s`, não confirmar, e verificar que a revisão confirmada é restaurada automaticamente e que isso é registrado como `auto_rollback`.
 2. **Teste de Backpressure:** injetar 100.000 eventos com sink lento e confirmar que o produtor não bloqueia e contabiliza `dropped_log_events` corretamente.
 3. **Teste de Renderização TUI:** usar `ratatui::backend::TestBackend` para validar a renderização de todas as 6 abas em tamanhos de terminal padrão (`80x24` e `120x40`) sem panic.

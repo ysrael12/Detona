@@ -1,10 +1,13 @@
 //! Declarative TOML configuration loading and semantic validation (Spec 00 / 01 / 02 / 05).
 
 use crate::conntrack::ConntrackConfig;
+use crate::dos::DosPolicy;
 use crate::engine::CompiledPolicySet;
 use crate::management::{AuthPolicyConfig, VpnConfig, WebUiConfig};
 use crate::nat::NatRule;
 use crate::objects::ObjectsConfig;
+use crate::qos::QosConfig;
+use crate::routing::RoutingConfig;
 use crate::rules::PolicyRule;
 use crate::types::{Action, PortRange, Protocol};
 use crate::zones::SecurityZoneConfig;
@@ -107,7 +110,7 @@ impl Default for DefaultsConfig {
 }
 
 /// Root declarative configuration loaded from `detona.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FirewallConfig {
     pub schema_version: u32,
@@ -131,6 +134,12 @@ pub struct FirewallConfig {
     pub auth: AuthPolicyConfig,
     #[serde(default)]
     pub vpn: VpnConfig,
+    #[serde(default)]
+    pub routing: RoutingConfig,
+    #[serde(default)]
+    pub dos: Vec<DosPolicy>,
+    #[serde(default)]
+    pub qos: QosConfig,
 }
 
 impl FirewallConfig {
@@ -183,6 +192,9 @@ impl FirewallConfig {
             web_ui: WebUiConfig::default(),
             auth: AuthPolicyConfig::default(),
             vpn: VpnConfig::default(),
+            routing: RoutingConfig::default(),
+            dos: Vec::new(),
+            qos: QosConfig::default(),
         }
     }
 

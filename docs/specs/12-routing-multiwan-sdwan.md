@@ -1,7 +1,7 @@
 # Spec 12 — Edge Routing, Multi-WAN & SD-WAN
 
 - **Inspiração:** pfSense *Gateways, Gateway Groups & Policy Routing* · FortiGate *SD-WAN (SLA Probes, Steering & Failover)*
-- **Crate Alvo:** `detona-net::routing`
+- **Código:** `detona-core::routing` (schema e escolha), `detona-net::routing` (rotas), `detona-backend::nft_edge` (marcação) e `detona-daemon::probes`
 - **Fase:** Fase 3
 
 ---
@@ -12,131 +12,57 @@ Gerenciar rotas estáticas, múltiplos links de internet (**Multi-WAN**), monito
 
 ---
 
-## 2. Responsabilidades
+## 2. Como funciona
 
-1. **Monitoramento de Gateways (SLA Probes):**
-   - Enviar probes periódicos (ICMP Echo, TCP handshake ou HTTP HEAD) vinculados explicitamente à interface/IP de cada WAN (`SO_BINDTODEVICE`).
-   - Calcular métricas em janela deslizante: **latência (RTT médio/p95)**, **jitter** e **perda de pacotes (%)**.
-   - Máquina de estados por gateway: `Up` → `Degraded` (violou SLA de latência/perda) → `Down` (perda crítica) → `Up` (com histerese para evitar *flapping*).
-2. **Tabelas de Roteamento & PBR no Kernel Linux:**
-   - Criar uma tabela de roteamento dedicada por WAN (ex.: tabela `101` para `wan1`, tabela `102` para `wan2`) via `rtnetlink`.
-   - Configurar `ip rule` baseada em `fwmark` (`fwmark 0x101 lookup 101`, `fwmark 0x102 lookup 102`).
-   - Garantir **session stickiness** (persistência de conexão): o `nftables` salva o `fwmark` no `ct mark` para que todos os pacotes de uma sessão TCP/HTTPS saiam sempre pelo mesmo link WAN!
-3. **Estratégias de Multi-WAN:**
-   - **Active/Backup (Failover por Tier):** usa `wan1` (tier 1); se `Down`, promove `wan2` (tier 2) e opcionalmente limpa sessões presas da `wan1` caída.
-   - **Weighted Load Balancing:** distribui novas sessões proporcionalmente ao peso (`weight`) dos links saudáveis.
-   - **Lowest Latency / Best SLA (SD-WAN):** escolhe dinamicamente o link com menor RTT/perda para aplicações sensíveis (ex.: VoIP/ERP).
+1. **Sondas:** um handshake TCP/443 para cada alvo de `sla.targets`, pela interface e tabela de rotas do próprio link. Uma resposta de qualquer alvo basta, inclusive porta fechada. O estado muda após `down_threshold` falhas ou `recovery_threshold` sucessos.
+2. **Rotas:** uma tabela por link (`table_id`), escolhida por `fwmark`. Redes conectadas continuam na tabela `main`. Rotas e regras levam `proto 222`, e só essas são alteradas.
+3. **Último recurso:** se a tabela `main` ficar sem rota padrão, as tabelas dos links são consultadas por ordem de tier. Sem isso, a queda da interface principal derrubaria também o link reserva.
+4. **Escolha:** a chain `wan_steer` marca cada conexão nova. As existentes ficam no seu link enquanto ele funciona. Quando ele cai, passam para outro, e o NAT é refeito.
+5. **Entrada:** uma conexão que chega por um link é respondida por ele.
+
+Estratégias: `failover_by_tier`, `weighted_load_balance` (entre links do menor tier disponível) e `lowest_latency`. Links `Degraded` só são usados quando não há nenhum `Up`. O tráfego sem regra SD-WAN usa `failover_by_tier`.
 
 ---
 
-## 3. Modelo de Dados (Rust)
-
-```rust
-use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GatewayStatus {
-    Up,
-    Degraded,
-    Down,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SlaProbeConfig {
-    pub targets: Vec<IpAddr>,        // ex.: ["1.1.1.1", "8.8.8.8"]
-    pub interval_ms: u64,            // ex.: 2000
-    pub timeout_ms: u64,             // ex.: 1000
-    pub max_latency_ms: u32,
-    pub max_loss_percent: f32,
-    pub down_threshold: u8,          // falhas consecutivas para marcar Down
-    pub recovery_threshold: u8,      // sucessos consecutivos para voltar Up (anti-flap)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WanGateway {
-    pub name: String,
-    pub iface: String,
-    pub next_hop: Option<IpAddr>,    // None para PPPoE/point-to-point
-    pub route_table_id: u32,         // ex.: 101
-    pub fwmark: u32,                 // ex.: 0x101
-    pub tier: u8,                    // 1 = primário, 2 = backup
-    pub weight: u16,                 // para load-balance
-    pub probe: SlaProbeConfig,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SteeringStrategy {
-    FailoverByTier,
-    WeightedLoadBalance,
-    LowestLatency,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SdWanRule {
-    pub name: String,
-    pub src_addr: MatchList<String>,
-    pub dst_addr: MatchList<String>,
-    pub services: MatchList<String>,
-    pub gateways: Vec<String>,
-    pub strategy: SteeringStrategy,
-}
-```
-
----
-
-## 4. Exemplo de Configuração (TOML)
+## 3. Configuração
 
 ```toml
+[routing]
+enabled = true
+
 [[routing.gateways]]
-name = "wan_fibra"
-iface = "eth0"
-next_hop = "203.0.113.1"
-route_table_id = 101
-fwmark = 257
+name = "fibra"
+interface = "eth0"
+gateway_ip = "203.0.113.1"
 tier = 1
 weight = 3
-[routing.gateways.probe]
-targets = ["1.1.1.1", "9.9.9.9"]
-interval_ms = 2000
-timeout_ms = 1000
-max_latency_ms = 80
-max_loss_percent = 5.0
-down_threshold = 3
-recovery_threshold = 5
+fwmark = 257
+table_id = 101
+sla = { targets = ["1.1.1.1", "9.9.9.9"], interval_secs = 5, timeout_ms = 1000, down_threshold = 3, recovery_threshold = 5 }
 
 [[routing.gateways]]
-name = "wan_backup_4g"
-iface = "eth1"
-next_hop = "198.51.100.1"
-route_table_id = 102
-fwmark = 258
+name = "lte"
+interface = "eth1"
+gateway_ip = "198.51.100.1"
 tier = 2
 weight = 1
-[routing.gateways.probe]
-targets = ["8.8.8.8"]
-interval_ms = 3000
-timeout_ms = 1500
-max_latency_ms = 150
-max_loss_percent = 10.0
-down_threshold = 3
-recovery_threshold = 5
+fwmark = 258
+table_id = 102
 
-[[routing.sdwan_rules]]
-name = "Trafego Corporativo Failover"
-src_addr = { items = ["lan_corp"] }
-dst_addr = { items = [] }
-services = { items = [] }
-gateways = ["wan_fibra", "wan_backup_4g"]
-strategy = "failover_by_tier"
+[[routing.rules]]
+name = "voip"
+dst_port = 5060
+strategy = "lowest_latency"
+candidate_gateways = ["fibra", "lte"]
 ```
+
+- As interfaces precisam de `rp_filter` 0 ou 2. Com 1, o kernel descarta respostas, e o daemon avisa no log.
+- Só funciona com o daemon rodando: um `apply` local avisa que `[routing]` e `[qos]` não terão efeito.
+- `gateway_ip` é obrigatório, portanto PPPoE e gateway obtido por DHCP variável não são suportados.
+- `src_cidr` e `dst_port` são os únicos critérios das regras. `dst_port` vale para TCP e UDP.
 
 ---
 
-## 5. Critérios de Aceite & Testes
+## 4. Testes
 
-1. Testes unitários da máquina de estados de SLA comprovando histerese (`down_threshold` e `recovery_threshold`) sem flapping em perdas intermitentes.
-2. Em laboratório `netns` com 2 links WAN (`gw` conectado a `wan1` e `wan2`): derrubar link `wan1` (`ip link set down`) e comprovar failover automático para `wan2` dentro de `down_threshold * interval_ms`.
-3. Verificar que o tráfego de retorno em ambos os links não é descartado por uRPF (exigindo `rpf_mode = "loose"` validado no Módulo 01).
+`tests/netns/run_gateway_lab.sh` usa o daemon real e dois provedores: failover por perda de sinal e por queda da interface, retorno, fluxo UDP existente, regra SD-WAN, resposta pelo link de entrada, balanceamento 3:1 e limpeza ao desativar.

@@ -1,10 +1,13 @@
 //! Management plane schemas: Web UI, Auth/MFA policy, and VPN (WireGuard v1) configs (Specs 15 & 16).
 
-use crate::types::{IpMatch, ZoneName};
+use crate::types::{
+    IpMatch, ZoneName, is_safe_config_value, is_valid_interface_name, is_valid_tunnel_name,
+};
 use crate::zones::ZoneRegistry;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::IpAddr;
+use std::path::PathBuf;
 
 /// Bind restriction policy for the Web UI listener (ADR-0007).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -276,6 +279,86 @@ pub struct VpnConfig {
     pub wireguard: Vec<WireGuardTunnelConfig>,
     #[serde(default)]
     pub ipsec: Vec<IpsecTunnelConfig>,
+    #[serde(default)]
+    pub openvpn: Vec<OpenVpnTunnelConfig>,
+}
+
+/// Transport of an OpenVPN listener. TCP on port 443 passes most restrictive networks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenVpnProtocol {
+    #[default]
+    Udp,
+    Tcp,
+}
+
+/// OpenVPN remote-access server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenVpnTunnelConfig {
+    pub name: String,
+    pub iface: String,
+    pub zone: ZoneName,
+    #[serde(default)]
+    pub protocol: OpenVpnProtocol,
+    pub listen_port: u16,
+    /// Public host name or address that clients connect to, without the port.
+    pub external_host: String,
+    pub subnet: IpMatch,
+    /// Networks routed through the tunnel on clients.
+    #[serde(default)]
+    pub split_routes: Vec<IpMatch>,
+    #[serde(default)]
+    pub dns_servers: Vec<IpAddr>,
+    /// Directory holding the certificate authority. Defaults to `/var/lib/detona/pki/<name>`.
+    #[serde(default)]
+    pub pki_dir: Option<String>,
+}
+
+impl OpenVpnTunnelConfig {
+    /// Returns the directory holding this tunnel's certificate authority.
+    #[must_use]
+    pub fn pki_path(&self) -> PathBuf {
+        match &self.pki_dir {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from("/var/lib/detona/pki").join(&self.name),
+        }
+    }
+
+    fn validate(&self, zones: &ZoneRegistry) -> Vec<String> {
+        let mut errors = Vec::new();
+        let mut fail = |msg: &str| errors.push(format!("openvpn tunnel {:?} {msg}", self.name));
+        if !is_valid_tunnel_name(&self.name) || !is_valid_interface_name(&self.iface) {
+            fail("has an invalid name or iface");
+        }
+        if !zones.contains_zone(&self.zone) {
+            fail(&format!("references unknown zone `{}`", self.zone));
+        }
+        if self.listen_port == 0 {
+            fail("needs a listen_port");
+        }
+        let host_ok = |c: char| c.is_ascii_alphanumeric() || ".-:".contains(c);
+        if self.external_host.is_empty() || !self.external_host.chars().all(host_ok) {
+            fail("has an invalid external_host");
+        }
+        if self
+            .pki_dir
+            .as_ref()
+            .is_some_and(|d| !d.starts_with('/') || !is_safe_config_value(d))
+        {
+            fail("needs an absolute pki_dir without special characters");
+        }
+        let prefix = self.subnet.net().prefix_len();
+        let usable = if self.subnet.net().addr().is_ipv4() {
+            prefix <= 29
+        } else {
+            (64..=112).contains(&prefix)
+        };
+        if !usable {
+            fail(&format!("cannot serve clients from {}", self.subnet.net()));
+        }
+        errors
+    }
 }
 
 /// Validates `[web_ui]`, `[auth]`, and `[vpn]` against defined Security Zones.
@@ -296,7 +379,10 @@ pub fn validate_management(
         errors.push("auth.max_failed_logins must be >= 1".to_owned());
     }
     if web_ui.enabled && !auth.mfa_required {
-        warnings.push("web_ui is enabled with auth.mfa_required = false (ADR-0007 recommends MFA required)".to_owned());
+        warnings.push(
+            "web_ui is enabled with auth.mfa_required = false (ADR-0007 recommends MFA required)"
+                .to_owned(),
+        );
     }
 
     let mut seen_ifaces = HashSet::new();
@@ -305,12 +391,23 @@ pub fn validate_management(
     for tunnel in &vpn.wireguard {
         if tunnel.iface.trim().is_empty() {
             errors.push("vpn.wireguard tunnel must have a non-empty iface".to_owned());
+        } else if !is_valid_interface_name(&tunnel.iface) {
+            errors.push(format!("invalid wireguard tunnel iface {:?}", tunnel.iface));
         } else if !seen_ifaces.insert(tunnel.iface.as_str()) {
-            errors.push(format!("duplicate wireguard tunnel iface `{}`", tunnel.iface));
+            errors.push(format!(
+                "duplicate wireguard tunnel iface `{}`",
+                tunnel.iface
+            ));
         }
         if tunnel.listen_port == 0 {
             errors.push(format!(
                 "wireguard tunnel `{}` listen_port must be >= 1",
+                tunnel.iface
+            ));
+        }
+        if tunnel.external_endpoint.chars().any(char::is_control) {
+            errors.push(format!(
+                "wireguard tunnel `{}` has control characters in external_endpoint",
                 tunnel.iface
             ));
         }
@@ -337,6 +434,15 @@ pub fn validate_management(
                 errors.push(format!(
                     "wireguard tunnel `{}` has duplicate peer id `{}`",
                     tunnel.iface, peer.id
+                ));
+            }
+            if [&peer.id, &peer.name]
+                .iter()
+                .any(|v| v.chars().any(char::is_control))
+            {
+                errors.push(format!(
+                    "wireguard tunnel `{}` has a peer with control characters in its id or name",
+                    tunnel.iface
                 ));
             }
             if peer.public_key.trim().is_empty() {
@@ -374,6 +480,8 @@ pub fn validate_management(
     for ipsec in &vpn.ipsec {
         if ipsec.name.trim().is_empty() {
             errors.push("vpn.ipsec tunnel must have a non-empty name".to_owned());
+        } else if !is_valid_tunnel_name(&ipsec.name) {
+            errors.push(format!("invalid ipsec tunnel name {:?}", ipsec.name));
         } else if !seen_ipsec_names.insert(ipsec.name.as_str()) {
             errors.push(format!("duplicate ipsec tunnel name `{}`", ipsec.name));
         }
@@ -389,11 +497,46 @@ pub fn validate_management(
                 ipsec.name
             ));
         }
+        for wan in std::iter::once(&ipsec.local_wan_iface).chain(&ipsec.backup_wan_iface) {
+            if !wan.trim().is_empty() && !is_valid_interface_name(wan) {
+                errors.push(format!(
+                    "ipsec tunnel `{}` has invalid WAN interface name {wan:?}",
+                    ipsec.name
+                ));
+            }
+        }
         if ipsec.remote_gateway.trim().is_empty() {
             errors.push(format!(
                 "ipsec tunnel `{}` must set remote_gateway",
                 ipsec.name
             ));
+        }
+        let mut texts = vec![
+            ("local_id", &ipsec.local_id),
+            ("remote_id", &ipsec.remote_id),
+            ("remote_gateway", &ipsec.remote_gateway),
+            ("ike_proposals", &ipsec.ike_proposals),
+            ("esp_proposals", &ipsec.esp_proposals),
+        ];
+        match &ipsec.auth {
+            IpsecAuthMode::Psk { psk_path } => texts.push(("auth.psk_path", psk_path)),
+            IpsecAuthMode::Certificate {
+                local_cert_path,
+                local_key_path,
+                ca_cert_path,
+            } => {
+                texts.push(("auth.local_cert_path", local_cert_path));
+                texts.push(("auth.local_key_path", local_key_path));
+                texts.push(("auth.ca_cert_path", ca_cert_path));
+            }
+        }
+        for (field, value) in texts {
+            if !value.trim().is_empty() && !is_safe_config_value(value) {
+                errors.push(format!(
+                    "ipsec tunnel `{}` has unsupported characters in {field}: {value:?}",
+                    ipsec.name
+                ));
+            }
         }
         if ipsec.ike_version != 2 {
             errors.push(format!(
@@ -444,6 +587,8 @@ pub fn validate_management(
                     "ipsec tunnel `{}` route_based_vti requires non-empty xfrm_iface",
                     ipsec.name
                 ));
+            } else if !is_valid_interface_name(xfrm_iface) {
+                errors.push(format!("invalid ipsec xfrm_iface {xfrm_iface:?}"));
             } else if !seen_xfrm_ifaces.insert(xfrm_iface.as_str()) {
                 errors.push(format!("duplicate ipsec xfrm_iface `{xfrm_iface}`"));
             }
@@ -455,6 +600,17 @@ pub fn validate_management(
             } else if !seen_xfrm_ids.insert(*if_id) {
                 errors.push(format!("duplicate ipsec xfrm if_id {if_id}"));
             }
+        }
+    }
+
+    let mut openvpn_ids = HashSet::new();
+    for tunnel in &vpn.openvpn {
+        errors.extend(tunnel.validate(zones));
+        if !openvpn_ids.insert(tunnel.name.as_str()) || !seen_ifaces.insert(tunnel.iface.as_str()) {
+            errors.push(format!(
+                "openvpn tunnel `{}` repeats a tunnel name or iface",
+                tunnel.name
+            ));
         }
     }
 

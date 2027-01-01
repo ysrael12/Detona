@@ -521,8 +521,13 @@ mod tests {
         let table = SessionTable::new(ConntrackConfig::default());
 
         let syn = tcp_pkt(("192.168.10.5", 50000), ("1.1.1.1", 443), TcpFlags::SYN);
-        assert_eq!(table.lookup_and_update(&syn, clock.now_secs()), LookupResult::New);
-        let sid = table.insert(&syn, Some(10), None, None, clock.now_secs()).unwrap();
+        assert_eq!(
+            table.lookup_and_update(&syn, clock.now_secs()),
+            LookupResult::New
+        );
+        let sid = table
+            .insert(&syn, Some(10), None, None, clock.now_secs())
+            .unwrap();
 
         // Reply SYN+ACK from WAN -> LAN matches automatically!
         let syn_ack = tcp_pkt(
@@ -594,7 +599,9 @@ mod tests {
         let table = SessionTable::new(cfg);
 
         let syn = tcp_pkt(("10.0.0.1", 40000), ("10.0.0.2", 443), TcpFlags::SYN);
-        table.insert(&syn, Some(1), None, None, clock.now_secs()).unwrap();
+        table
+            .insert(&syn, Some(1), None, None, clock.now_secs())
+            .unwrap();
         assert_eq!(table.len(), 1);
 
         clock.advance(29);

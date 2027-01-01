@@ -7,12 +7,17 @@ repository.workspace = true
 
 [dependencies]
 base64.workspace = true
+chrono.workspace = true
 detona-core.workspace = true
+detona-obs.workspace = true
 ipnet.workspace = true
 qrcode.workspace = true
 rand.workspace = true
+rcgen.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+time.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 

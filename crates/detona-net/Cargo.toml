@@ -7,6 +7,7 @@ repository.workspace = true
 
 [dependencies]
 chrono.workspace = true
+detona-core.workspace = true
 ipnet.workspace = true
 libc.workspace = true
 serde.workspace = true

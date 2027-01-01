@@ -1,12 +1,14 @@
 //! Atomic `nftables` compiler and backend isolated inside `table inet detona` (Spec 06 / ADR-0002).
 
-use crate::{ApplyReport, BackendError, EnforcementBackend};
+use crate::nft_edge::{WAN_CHAIN, wan_lines, write_dos, write_qos, write_routing};
+use crate::nft_policy::{LoweredPolicy, verdict_lines};
+use crate::{ApplyReport, BackendError, CounterSnapshot, EnforcementBackend};
 use detona_core::{
-    Action, CompiledObjects, Direction, FirewallConfig, NatRule, PolicyRule, Protocol,
-    ProtocolSpec, RejectMode, TunnelRole, UiBindPolicy, ZoneName,
+    Action, CompiledObjects, Direction, FirewallConfig, GatewayHealth, NatRule, OpenVpnProtocol,
+    Protocol, RoutingConfig, TunnelRole, UiBindPolicy, WanSelection, ZoneName,
 };
 use ipnet::IpNet;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::Write as IoWrite;
 use std::net::IpAddr;
@@ -14,7 +16,19 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 const TABLE_NAME: &str = "detona";
-const NFLOG_GROUP: u16 = 10;
+pub(crate) const NFLOG_GROUP: u16 = 10;
+const ESTABLISHED: &str =
+    "ct state established,related counter accept comment \"detona:established\"";
+
+/// Named sets filled at runtime. [`NftablesBackend::apply`] carries their contents over.
+pub const DYNAMIC_SETS: [&str; 6] = [
+    "threat_v4",
+    "threat_v6",
+    "threat_out_v4",
+    "threat_out_v6",
+    "autobanned_v4",
+    "autobanned_v6",
+];
 
 const BOGONS_V4: &[&str] = &[
     "0.0.0.0/8",
@@ -49,13 +63,26 @@ impl NftablesCompiler {
     /// Renders an atomic `nftables` transaction script for `table inet detona`.
     ///
     /// # Errors
-    /// Returns [`BackendError::Config`] if `config` fails semantic validation.
+    /// Returns [`BackendError::Config`] if `config` fails semantic validation, or
+    /// [`BackendError::Unsupported`] if a rule has no faithful `nft` translation.
     pub fn render(config: &FirewallConfig) -> Result<String, BackendError> {
+        // Gateways are presumed healthy until a probe says otherwise.
+        let all_up = config.routing.select(|_| GatewayHealth::Up { rtt_ms: 0.0 });
+        Self::render_with(config, &all_up)
+    }
+
+    fn render_with(config: &FirewallConfig, wan: &WanSelection) -> Result<String, BackendError> {
         config.validate()?;
         let (objects, _, _) = CompiledObjects::compile(&config.objects);
+        reject_zone_set_collisions(config)?;
+        let policies = LoweredPolicy::lower_all(config, &objects)?;
 
         let mut out = String::with_capacity(4096);
-        writeln!(out, "# Generated atomically by Detona Edge Firewall (ADR-0002)").ok();
+        writeln!(
+            out,
+            "# Generated atomically by Detona Edge Firewall (ADR-0002)"
+        )
+        .ok();
         writeln!(out, "# Isolated table: `table inet {TABLE_NAME}`").ok();
         writeln!(out, "add table inet {TABLE_NAME}").ok();
         writeln!(out, "delete table inet {TABLE_NAME}").ok();
@@ -79,10 +106,36 @@ impl NftablesCompiler {
         }
 
         // 2. Dynamic sets prepared for Threat Feeds & Auto-Ban
-        writeln!(out, "    set threat_v4 {{ type ipv4_addr; flags interval; }}").ok();
-        writeln!(out, "    set threat_v6 {{ type ipv6_addr; flags interval; }}").ok();
-        writeln!(out, "    set autobanned_v4 {{ type ipv4_addr; flags timeout; }}").ok();
-        writeln!(out, "    set autobanned_v6 {{ type ipv6_addr; flags timeout; }}").ok();
+        writeln!(
+            out,
+            "    set threat_v4 {{ type ipv4_addr; flags interval; }}"
+        )
+        .ok();
+        writeln!(
+            out,
+            "    set threat_v6 {{ type ipv6_addr; flags interval; }}"
+        )
+        .ok();
+        writeln!(
+            out,
+            "    set threat_out_v4 {{ type ipv4_addr; flags interval; }}"
+        )
+        .ok();
+        writeln!(
+            out,
+            "    set threat_out_v6 {{ type ipv6_addr; flags interval; }}"
+        )
+        .ok();
+        writeln!(
+            out,
+            "    set autobanned_v4 {{ type ipv4_addr; flags timeout; }}"
+        )
+        .ok();
+        writeln!(
+            out,
+            "    set autobanned_v6 {{ type ipv6_addr; flags timeout; }}"
+        )
+        .ok();
 
         // 3. Bogon sets if any zone enables block_bogons
         let bogon_zones: Vec<&ZoneName> = config
@@ -106,17 +159,39 @@ impl NftablesCompiler {
             .ok();
         }
 
+        for policy in &policies {
+            policy.write_chain(&mut out);
+        }
+
         // 4. chain prerouting_raw (Threat feeds, Auto-Ban, Bogons, TCP scrubbing)
         writeln!(out, "    chain prerouting_raw {{").ok();
-        writeln!(out, "        type filter hook prerouting priority raw; policy accept;").ok();
+        writeln!(
+            out,
+            "        type filter hook prerouting priority raw; policy accept;"
+        )
+        .ok();
         writeln!(out, "        ip saddr @autobanned_v4 counter drop").ok();
         writeln!(out, "        ip6 saddr @autobanned_v6 counter drop").ok();
-        writeln!(out, "        ip saddr @threat_v4 counter log group {NFLOG_GROUP} prefix \"detona:threat \" drop").ok();
-        writeln!(out, "        ip6 saddr @threat_v6 counter log group {NFLOG_GROUP} prefix \"detona:threat \" drop").ok();
+        for (matcher, set) in [
+            ("ip saddr", "threat_v4"),
+            ("ip6 saddr", "threat_v6"),
+            ("ip daddr", "threat_out_v4"),
+            ("ip6 daddr", "threat_out_v6"),
+        ] {
+            writeln!(out, "        {matcher} @{set} counter log group {NFLOG_GROUP} prefix \"detona:threat \" drop").ok();
+        }
         for z in &bogon_zones {
             let set_name = zone_set_name(z);
-            writeln!(out, "        iifname @{set_name} ip saddr @bogons_v4 counter drop").ok();
-            writeln!(out, "        iifname @{set_name} ip6 saddr @bogons_v6 counter drop").ok();
+            writeln!(
+                out,
+                "        iifname @{set_name} ip saddr @bogons_v4 counter drop"
+            )
+            .ok();
+            writeln!(
+                out,
+                "        iifname @{set_name} ip6 saddr @bogons_v6 counter drop"
+            )
+            .ok();
         }
         if config.system.drop_anomalies {
             writeln!(out, "        tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter drop comment \"detona:anomaly=null\"").ok();
@@ -126,9 +201,17 @@ impl NftablesCompiler {
         }
         writeln!(out, "    }}").ok();
 
+        write_dos(&mut out, config);
+        write_routing(&mut out, &config.routing, wan);
+        write_qos(&mut out, &config.qos);
+
         // 5. chain prerouting_nat (DNAT / Port Forwarding / 1:1 / Hairpin)
         writeln!(out, "    chain prerouting_nat {{").ok();
-        writeln!(out, "        type nat hook prerouting priority dstnat; policy accept;").ok();
+        writeln!(
+            out,
+            "        type nat hook prerouting priority dstnat; policy accept;"
+        )
+        .ok();
         for nat in config.nat.iter().filter(|n| n.is_enabled()) {
             render_prerouting_nat(&mut out, nat);
         }
@@ -137,12 +220,12 @@ impl NftablesCompiler {
         // 6. chain input (Anti-Lockout, WireGuard, Web UI over VPN_MGMT, Conntrack, Input policies)
         let default_policy = nft_chain_policy(config.defaults.action);
         writeln!(out, "    chain input {{").ok();
-        writeln!(out, "        type filter hook input priority filter; policy {default_policy};").ok();
+        writeln!(
+            out,
+            "        type filter hook input priority filter; policy {default_policy};"
+        )
+        .ok();
         writeln!(out, "        iifname \"lo\" accept").ok();
-        if config.conntrack.enabled {
-            writeln!(out, "        ct state established,related accept").ok();
-            writeln!(out, "        ct state invalid counter drop").ok();
-        }
 
         // Anti-Lockout rules for zones with allow_mgmt_input = true (ADR-0005 / ADR-0007)
         for zone in config.zones.iter().filter(|z| z.allow_mgmt_input) {
@@ -154,6 +237,13 @@ impl NftablesCompiler {
                 )
                 .ok();
             }
+        }
+
+        // Spec 05 order: anti-lockout, floating rules, conntrack, then ordered policies
+        write_policies(&mut out, &policies, Direction::Input, true);
+        if config.conntrack.enabled {
+            writeln!(out, "        {ESTABLISHED}").ok();
+            writeln!(out, "        ct state invalid counter drop").ok();
         }
 
         // Automatic WireGuard management tunnel ingress & Web UI access over VPN_MGMT (ADR-0007)
@@ -184,6 +274,19 @@ impl NftablesCompiler {
                 )
                 .ok();
             }
+        }
+
+        for tunnel in &config.vpn.openvpn {
+            let proto = match tunnel.protocol {
+                OpenVpnProtocol::Udp => "udp",
+                OpenVpnProtocol::Tcp => "tcp",
+            };
+            writeln!(
+                out,
+                "        {proto} dport {} counter accept comment \"detona:openvpn={}\"",
+                tunnel.listen_port, tunnel.name
+            )
+            .ok();
         }
 
         // Automatic IPsec Site-to-Site (WAN-to-WAN) ingress: IKE (UDP/500), NAT-T (UDP/4500), ESP (proto 50)
@@ -218,27 +321,20 @@ impl NftablesCompiler {
             }
         }
 
-        for rule in config
-            .policies
-            .iter()
-            .filter(|r| r.enabled && (r.floating || r.direction == Some(Direction::Input)))
-        {
-            render_policy_rules(&mut out, rule, &objects);
-        }
-        if config.defaults.log_default_deny && !matches!(config.defaults.action, Action::Accept) {
-            writeln!(
-                out,
-                "        counter log group {NFLOG_GROUP} prefix \"detona:default_input \" comment \"detona:default\""
-            )
-            .ok();
-        }
+        write_policies(&mut out, &policies, Direction::Input, false);
+        write_default_action(&mut out, config, "input");
         writeln!(out, "    }}").ok();
 
         // 7. chain forward (Conntrack, IPsec MSS Clamping, Floating, Auto PortForward filter, Zone-to-Zone, Intra-zone)
         writeln!(out, "    chain forward {{").ok();
-        writeln!(out, "        type filter hook forward priority filter; policy {default_policy};").ok();
+        writeln!(
+            out,
+            "        type filter hook forward priority filter; policy {default_policy};"
+        )
+        .ok();
+        write_policies(&mut out, &policies, Direction::Forward, true);
         if config.conntrack.enabled {
-            writeln!(out, "        ct state established,related accept").ok();
+            writeln!(out, "        {ESTABLISHED}").ok();
             writeln!(out, "        ct state invalid counter drop").ok();
         }
         // Automatic TCP MSS Clamping for IPsec Site-to-Site tunnels to prevent fragmentation across WANs
@@ -288,55 +384,47 @@ impl NftablesCompiler {
             }
         }
 
-        for rule in config.policies.iter().filter(|r| {
-            r.enabled
-                && (r.floating
-                    || r.direction == Some(Direction::Forward)
-                    || r.direction.is_none())
-        }) {
-            render_policy_rules(&mut out, rule, &objects);
-        }
+        write_policies(&mut out, &policies, Direction::Forward, false);
 
         for zone in &config.zones {
             let zset = zone_set_name(&zone.name);
-            let verdict = nft_verdict(zone.intra_zone_action);
-            writeln!(
-                out,
-                "        iifname @{zset} oifname @{zset} counter {verdict} comment \"detona:intra_zone={}\"",
-                zone.name
-            )
-            .ok();
+            let scope = [format!("iifname @{zset}"), format!("oifname @{zset}")];
+            let comment = format!("detona:intra_{zset}");
+            for line in verdict_lines(&scope, None, zone.intra_zone_action, "", &comment) {
+                writeln!(out, "        {line}").ok();
+            }
         }
 
-        if config.defaults.log_default_deny && !matches!(config.defaults.action, Action::Accept) {
-            writeln!(
-                out,
-                "        counter log group {NFLOG_GROUP} prefix \"detona:default_forward \" comment \"detona:default\""
-            )
-            .ok();
-        }
+        write_default_action(&mut out, config, "forward");
         writeln!(out, "    }}").ok();
 
         // 8. chain output
         writeln!(out, "    chain output {{").ok();
-        writeln!(out, "        type filter hook output priority filter; policy accept;").ok();
-        for rule in config
-            .policies
-            .iter()
-            .filter(|r| r.enabled && r.direction == Some(Direction::Output))
-        {
-            render_policy_rules(&mut out, rule, &objects);
+        writeln!(
+            out,
+            "        type filter hook output priority filter; policy accept;"
+        )
+        .ok();
+        writeln!(out, "        oifname \"lo\" accept").ok();
+        write_policies(&mut out, &policies, Direction::Output, true);
+        if config.conntrack.enabled {
+            writeln!(out, "        {ESTABLISHED}").ok();
         }
+        write_policies(&mut out, &policies, Direction::Output, false);
         writeln!(out, "    }}").ok();
 
         // 9. chain postrouting_nat (IPsec NAT Exemption -> Masquerade, SNAT, 1:1 SNAT, Hairpin)
         writeln!(out, "    chain postrouting_nat {{").ok();
-        writeln!(out, "        type nat hook postrouting priority srcnat; policy accept;").ok();
+        writeln!(
+            out,
+            "        type nat hook postrouting priority srcnat; policy accept;"
+        )
+        .ok();
         if config.vpn.ipsec.iter().any(|t| t.enabled) {
             // Crucial edge invariant: never Masquerade/SNAT traffic matching an outbound IPsec SA!
             writeln!(
                 out,
-                "        meta ipsec exists counter accept comment \"detona:ipsec_nat_exempt\""
+                "        rt ipsec exists counter accept comment \"detona:ipsec_nat_exempt\""
             )
             .ok();
         }
@@ -350,11 +438,59 @@ impl NftablesCompiler {
     }
 }
 
-fn zone_set_name(zone: &ZoneName) -> String {
+/// Emits the lowered policies that apply to `hook`, either the floating ones or the ordered ones.
+fn write_policies(
+    out: &mut String,
+    policies: &[LoweredPolicy<'_>],
+    hook: Direction,
+    floating: bool,
+) {
+    for policy in policies
+        .iter()
+        .filter(|p| p.is_floating() == floating && p.applies_to(hook))
+    {
+        policy.write_lines(out);
+    }
+}
+
+/// Ends a chain with an explicit, counted default verdict, so REJECT defaults are honored too.
+fn write_default_action(out: &mut String, config: &FirewallConfig, chain: &str) {
+    let action = config.defaults.action;
+    let log = if config.defaults.log_default_deny && action != Action::Accept {
+        format!(" log group {NFLOG_GROUP} prefix \"detona:default_{chain} \"")
+    } else {
+        String::new()
+    };
+    for line in verdict_lines(&[], None, action, &log, "detona:default") {
+        writeln!(out, "        {line}").ok();
+    }
+}
+
+/// Two zones sharing one set would silently merge their interfaces.
+fn reject_zone_set_collisions(config: &FirewallConfig) -> Result<(), BackendError> {
+    let mut seen: HashMap<String, &ZoneName> = HashMap::new();
+    for zone in &config.zones {
+        if let Some(other) = seen.insert(zone_set_name(&zone.name), &zone.name) {
+            return Err(BackendError::Unsupported(format!(
+                "zones `{other}` and `{}` map to the same nft set name",
+                zone.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn zone_set_name(zone: &ZoneName) -> String {
     let clean: String = zone
         .as_str()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     format!("zone_{clean}")
 }
@@ -376,22 +512,6 @@ fn nft_chain_policy(action: Action) -> &'static str {
     match action {
         Action::Accept => "accept",
         Action::Drop | Action::Reject { .. } => "drop",
-    }
-}
-
-fn nft_verdict(action: Action) -> &'static str {
-    match action {
-        Action::Accept => "accept",
-        Action::Drop => "drop",
-        Action::Reject {
-            mode: RejectMode::TcpReset,
-        } => "reject with tcp reset",
-        Action::Reject {
-            mode: RejectMode::IcmpPortUnreachable,
-        } => "reject with icmpx port-unreachable",
-        Action::Reject {
-            mode: RejectMode::IcmpAdminProhibited,
-        } => "reject with icmpx admin-prohibited",
     }
 }
 
@@ -535,153 +655,11 @@ fn render_postrouting_nat(out: &mut String, nat: &NatRule) {
     }
 }
 
-fn render_policy_rules(out: &mut String, rule: &PolicyRule, objects: &CompiledObjects) {
-    let mut base_terms = Vec::new();
-    if let Some(z) = &rule.src_zone {
-        base_terms.push(format!("iifname @{}", zone_set_name(z)));
-    }
-    if let Some(z) = &rule.dst_zone {
-        base_terms.push(format!("oifname @{}", zone_set_name(z)));
-    }
-    if let Some(iface) = &rule.interface {
-        base_terms.push(format!("iifname \"{iface}\""));
-    }
-
-    // Inline or named source/dest IPv4 CIDRs
-    let mut src_v4 = Vec::new();
-    if let Some(ip) = rule.origin_ip
-        && let IpNet::V4(v4) = ip.net()
-    {
-        src_v4.push(v4.to_string());
-    }
-    for item in &rule.src_addr.items {
-        if let Some(addr) = objects.resolve_addr_ref(item) {
-            for net in addr.cidrs {
-                if let IpNet::V4(v4) = net {
-                    src_v4.push(v4.to_string());
-                }
-            }
-        }
-    }
-    if !src_v4.is_empty() {
-        let op = if rule.src_addr.invert { "!= " } else { "" };
-        base_terms.push(format!("ip saddr {op}{{ {} }}", src_v4.join(", ")));
-    }
-
-    let mut dst_v4 = Vec::new();
-    if let Some(ip) = rule.destination_ip
-        && let IpNet::V4(v4) = ip.net()
-    {
-        dst_v4.push(v4.to_string());
-    }
-    for item in &rule.dst_addr.items {
-        if let Some(addr) = objects.resolve_addr_ref(item) {
-            for net in addr.cidrs {
-                if let IpNet::V4(v4) = net {
-                    dst_v4.push(v4.to_string());
-                }
-            }
-        }
-    }
-    if !dst_v4.is_empty() {
-        let op = if rule.dst_addr.invert { "!= " } else { "" };
-        base_terms.push(format!("ip daddr {op}{{ {} }}", dst_v4.join(", ")));
-    }
-
-    let log_clause = if rule.log {
-        format!(" log group {NFLOG_GROUP} prefix \"detona:id={} \"", rule.id)
-    } else {
-        String::new()
-    };
-    let verdict = nft_verdict(rule.action);
-
-    // Emit one nft rule per named service, or a single inline rule if no named services are referenced.
-    if !rule.services.items.is_empty() {
-        for svc_name in &rule.services.items {
-            if let Some(svc) = objects.services.get(svc_name) {
-                let mut terms = base_terms.clone();
-                if let Some(proto_kw) = match svc.protocol {
-                    ProtocolSpec::Tcp => Some("tcp"),
-                    ProtocolSpec::Udp => Some("udp"),
-                    ProtocolSpec::Icmp => Some("icmp"),
-                    ProtocolSpec::Icmpv6 => Some("icmpv6"),
-                    ProtocolSpec::Any | ProtocolSpec::Number(_) => None,
-                } {
-                    if !svc.dst_ports.is_empty() {
-                        let ports = svc
-                            .dst_ports
-                            .iter()
-                            .map(|r| {
-                                if r.start() == r.end() {
-                                    r.start().to_string()
-                                } else {
-                                    format!("{}-{}", r.start(), r.end())
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        terms.push(format!("{proto_kw} dport {{ {ports} }}"));
-                    } else {
-                        terms.push(format!("meta l4proto {proto_kw}"));
-                    }
-                }
-                let prefix = if terms.is_empty() {
-                    String::new()
-                } else {
-                    format!("{} ", terms.join(" "))
-                };
-                writeln!(
-                    out,
-                    "        {prefix}counter{log_clause} {verdict} comment \"detona:id={}\"",
-                    rule.id
-                )
-                .ok();
-            }
-        }
-        return;
-    }
-
-    let mut terms = base_terms;
-    if let Some(proto) = rule.protocol {
-        let p = nft_proto(proto);
-        if let Some(range) = rule.origin_port {
-            let expr = if range.start() == range.end() {
-                range.start().to_string()
-            } else {
-                format!("{}-{}", range.start(), range.end())
-            };
-            terms.push(format!("{p} sport {expr}"));
-        }
-        if let Some(range) = rule.destination_port {
-            let expr = if range.start() == range.end() {
-                range.start().to_string()
-            } else {
-                format!("{}-{}", range.start(), range.end())
-            };
-            terms.push(format!("{p} dport {expr}"));
-        } else if rule.origin_port.is_none() {
-            terms.push(format!("meta l4proto {p}"));
-        }
-    }
-
-    let prefix = if terms.is_empty() {
-        String::new()
-    } else {
-        format!("{} ", terms.join(" "))
-    };
-    writeln!(
-        out,
-        "        {prefix}counter{log_clause} {verdict} comment \"detona:id={}\"",
-        rule.id
-    )
-    .ok();
-}
-
 /// Real Linux kernel enforcement backend powered by atomic `nft` transactions on `table inet detona`.
 pub struct NftablesBackend {
     nft_binary: String,
-    active_script: Option<String>,
-    previous_script: Option<String>,
+    /// Last gateway selection, valid only for the routing section it was computed from.
+    wan: Option<(RoutingConfig, WanSelection)>,
 }
 
 impl Default for NftablesBackend {
@@ -694,16 +672,30 @@ impl NftablesBackend {
     /// Creates an [`NftablesBackend`] locating `nft` (preferring `/usr/sbin/nft` if present).
     #[must_use]
     pub fn new() -> Self {
-        let bin = if std::path::Path::new("/usr/sbin/nft").exists() {
+        let nft_binary = if std::path::Path::new("/usr/sbin/nft").exists() {
             "/usr/sbin/nft".to_owned()
         } else {
             "nft".to_owned()
         };
         Self {
-            nft_binary: bin,
-            active_script: None,
-            previous_script: None,
+            nft_binary,
+            wan: None,
         }
+    }
+
+    /// Lists `table inet detona` as JSON, or returns `None` when it is not loaded.
+    ///
+    /// Blocklists can hold hundreds of thousands of entries, so they are only listed on request.
+    fn list_table(&self, with_elements: bool) -> Result<Option<serde_json::Value>, BackendError> {
+        let tables = parse_json(&self.run_nft_stdin(&["-j", "list", "tables", "inet"], "")?)?;
+        let loaded = nft_objects(&tables, "table")
+            .any(|t| t.get("name").and_then(serde_json::Value::as_str) == Some(TABLE_NAME));
+        if !loaded {
+            return Ok(None);
+        }
+        let flags = if with_elements { "-j" } else { "-jt" };
+        parse_json(&self.run_nft_stdin(&[flags, "list", "table", "inet", TABLE_NAME], "")?)
+            .map(Some)
     }
 
     fn run_nft_stdin(&self, args: &[&str], script: &str) -> Result<String, BackendError> {
@@ -753,127 +745,226 @@ impl EnforcementBackend for NftablesBackend {
     fn dry_run_check(&self, config: &FirewallConfig) -> Result<Vec<String>, BackendError> {
         let report = config.validate_with_warnings()?;
         let script = NftablesCompiler::render(config)?;
-        let _ = self.run_nft_stdin(&["-c", "-f", "-"], &script)?;
+        self.run_nft_stdin(&["-c", "-f", "-"], &script)?;
         Ok(report.warnings)
     }
 
     fn apply(&mut self, config: &FirewallConfig) -> Result<ApplyReport, BackendError> {
         let started = Instant::now();
         let report = config.validate_with_warnings()?;
-        let script = NftablesCompiler::render(config)?;
-        let _ = self.run_nft_stdin(&["-f", "-"], &script)?;
-
-        self.previous_script = self.active_script.replace(script);
+        let mut script = match &self.wan {
+            Some((routing, wan)) if *routing == config.routing => {
+                NftablesCompiler::render_with(config, wan)?
+            }
+            _ => NftablesCompiler::render(config)?,
+        };
+        // The script recreates the table, so blocklists and bans must return in the same transaction.
+        if let Some(table) = self.list_table(true)? {
+            script.push_str(&restore_dynamic_sets(&table));
+        }
+        self.run_nft_stdin(&["-f", "-"], &script)?;
 
         Ok(ApplyReport {
             backend: self.name().to_owned(),
             rules_installed: config.policies.iter().filter(|r| r.enabled).count(),
-            sets_updated: config.zones.len() + 4,
+            sets_updated: config.zones.len() + DYNAMIC_SETS.len(),
             nat_rules_installed: config.nat.iter().filter(|n| n.is_enabled()).count(),
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(0),
             warnings: report.warnings,
         })
     }
 
-    fn rollback(&mut self) -> Result<(), BackendError> {
-        let prev = self
-            .previous_script
-            .take()
-            .ok_or(BackendError::NoRollbackSnapshot)?;
-        let _ = self.run_nft_stdin(&["-f", "-"], &prev)?;
-        self.active_script = Some(prev);
+    fn read_counters(&self) -> Result<Option<CounterSnapshot>, BackendError> {
+        let Some(table) = self.list_table(false)? else {
+            return Ok(None);
+        };
+        let mut counters = collect_counters(&table);
+        for set in ["autobanned_v4", "autobanned_v6"] {
+            let args = ["-j", "list", "set", "inet", TABLE_NAME, set];
+            let listing = parse_json(&self.run_nft_stdin(&args, "")?)?;
+            counters.banned.extend(
+                nft_objects(&listing, "set")
+                    .filter_map(|s| s.get("elem")?.as_array())
+                    .flatten()
+                    .filter_map(element_text)
+                    .filter_map(|text| text.split(' ').next()?.parse::<IpAddr>().ok()),
+            );
+        }
+        Ok(Some(counters))
+    }
+
+    fn sync_wan(
+        &mut self,
+        routing: &RoutingConfig,
+        selection: &WanSelection,
+    ) -> Result<(), BackendError> {
+        let mut script = format!("flush chain inet {TABLE_NAME} {WAN_CHAIN}\n");
+        for line in wan_lines(routing, selection) {
+            writeln!(script, "add rule inet {TABLE_NAME} {WAN_CHAIN} {line}").ok();
+        }
+        self.run_nft_stdin(&["-f", "-"], &script)?;
+        self.wan = Some((routing.clone(), selection.clone()));
         Ok(())
     }
 
-    fn read_counters(&self) -> Result<BTreeMap<u32, (u64, u64)>, BackendError> {
-        let output = Command::new(&self.nft_binary)
-            .args(["-j", "list", "table", "inet", TABLE_NAME])
-            .output()
-            .map_err(|e| BackendError::CommandFailed {
-                cmd: format!("{} -j list table inet {TABLE_NAME}", self.nft_binary),
-                detail: e.to_string(),
-            })?;
-
-        if !output.status.success() {
-            return Err(BackendError::CommandFailed {
-                cmd: format!("{} -j list table inet {TABLE_NAME}", self.nft_binary),
-                detail: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            });
+    fn unban(&mut self, ip: IpAddr) -> Result<bool, BackendError> {
+        let banned = self
+            .read_counters()?
+            .is_some_and(|c| c.banned.contains(&ip));
+        if banned {
+            let set = if ip.is_ipv4() {
+                "autobanned_v4"
+            } else {
+                "autobanned_v6"
+            };
+            let script = format!("delete element inet {TABLE_NAME} {set} {{ {ip} }}\n");
+            self.run_nft_stdin(&["-f", "-"], &script)?;
         }
-
-        parse_nft_json_counters(&String::from_utf8_lossy(&output.stdout))
+        Ok(banned)
     }
 
     fn sync_dynamic_set(&mut self, set_name: &str, entries: &[IpNet]) -> Result<(), BackendError> {
-        let mut script = format!("flush set inet {TABLE_NAME} {set_name}\n");
-        if !entries.is_empty() {
-            let elems = entries
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            writeln!(
-                script,
-                "add element inet {TABLE_NAME} {set_name} {{ {elems} }}"
-            )
-            .ok();
+        if !DYNAMIC_SETS.contains(&set_name) {
+            return Err(BackendError::Unsupported(format!(
+                "`{set_name}` is not a dynamic set"
+            )));
         }
-        let _ = self.run_nft_stdin(&["-f", "-"], &script)?;
+        let mut script = format!("flush set inet {TABLE_NAME} {set_name}\n");
+        let elems: Vec<String> = IpNet::aggregate(&entries.to_vec())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        script.push_str(&add_elements(set_name, &elems));
+        self.run_nft_stdin(&["-f", "-"], &script)?;
         Ok(())
     }
 
     fn teardown(&mut self) -> Result<(), BackendError> {
         let script = format!("add table inet {TABLE_NAME}\ndelete table inet {TABLE_NAME}\n");
-        let _ = self.run_nft_stdin(&["-f", "-"], &script)?;
-        self.active_script = None;
-        self.previous_script = None;
+        self.run_nft_stdin(&["-f", "-"], &script)?;
         Ok(())
     }
 }
 
-/// Parses `nft -j list table inet detona` JSON output extracting `(packets, bytes)` by `detona:id=<N>`.
-pub(crate) fn parse_nft_json_counters(
-    raw_json: &str,
-) -> Result<BTreeMap<u32, (u64, u64)>, BackendError> {
-    let val: serde_json::Value =
-        serde_json::from_str(raw_json).map_err(|e| BackendError::ParseOutput(e.to_string()))?;
-    let mut counters: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
+fn parse_json(raw: &str) -> Result<serde_json::Value, BackendError> {
+    serde_json::from_str(raw).map_err(|e| BackendError::ParseOutput(e.to_string()))
+}
 
-    if let Some(items) = val.get("nftables").and_then(serde_json::Value::as_array) {
-        for item in items {
-            let Some(rule) = item.get("rule") else {
-                continue;
-            };
-            let Some(comment) = rule.get("comment").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            let Some(id_str) = comment.strip_prefix("detona:id=") else {
-                continue;
-            };
-            let Ok(rule_id) = id_str.parse::<u32>() else {
-                continue;
-            };
-            if let Some(exprs) = rule.get("expr").and_then(serde_json::Value::as_array) {
-                for expr in exprs {
-                    if let Some(cnt) = expr.get("counter") {
-                        let pkts = cnt
-                            .get("packets")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or(0);
-                        let bytes = cnt
-                            .get("bytes")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or(0);
-                        let entry = counters.entry(rule_id).or_insert((0, 0));
-                        entry.0 = entry.0.saturating_add(pkts);
-                        entry.1 = entry.1.saturating_add(bytes);
-                    }
-                }
-            }
-        }
+/// Iterates over the objects of one `kind` (`table`, `set`, `rule`) in `nft -j` output.
+fn nft_objects<'a>(
+    listing: &'a serde_json::Value,
+    kind: &'a str,
+) -> impl Iterator<Item = &'a serde_json::Value> {
+    listing
+        .get("nftables")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(move |item| item.get(kind))
+}
+
+fn add_elements(set_name: &str, elems: &[String]) -> String {
+    if elems.is_empty() {
+        return String::new();
     }
+    format!(
+        "add element inet {TABLE_NAME} {set_name} {{ {} }}\n",
+        elems.join(", ")
+    )
+}
 
-    Ok(counters)
+/// Renders `add element` statements for every dynamic set found in a table listing.
+fn restore_dynamic_sets(table: &serde_json::Value) -> String {
+    nft_objects(table, "set")
+        .filter_map(|set| {
+            let name = set.get("name")?.as_str()?;
+            if !DYNAMIC_SETS.contains(&name) {
+                return None;
+            }
+            let elems: Vec<String> = set
+                .get("elem")?
+                .as_array()?
+                .iter()
+                .filter_map(element_text)
+                .collect();
+            Some(add_elements(name, &elems))
+        })
+        .collect()
+}
+
+/// Converts one JSON set element back to `nft` syntax, keeping only the remaining ban time.
+fn element_text(elem: &serde_json::Value) -> Option<String> {
+    if let Some(addr) = elem.as_str() {
+        return Some(addr.to_owned());
+    }
+    if let Some(prefix) = elem.get("prefix") {
+        let addr = prefix.get("addr")?.as_str()?;
+        return Some(format!("{addr}/{}", prefix.get("len")?.as_u64()?));
+    }
+    if let Some(range) = elem.get("range").and_then(serde_json::Value::as_array) {
+        return Some(format!(
+            "{}-{}",
+            range.first()?.as_str()?,
+            range.get(1)?.as_str()?
+        ));
+    }
+    let inner = elem.get("elem")?;
+    let value = element_text(inner.get("val")?)?;
+    match inner.get("expires").and_then(serde_json::Value::as_u64) {
+        Some(0) => None,
+        Some(secs) => Some(format!("{value} timeout {secs}s")),
+        None => Some(value),
+    }
+}
+
+/// Totals `counter` statements per policy rule and per verdict.
+fn collect_counters(table: &serde_json::Value) -> CounterSnapshot {
+    let mut out = CounterSnapshot::default();
+    for rule in nft_objects(table, "rule") {
+        let text = |key: &str| {
+            rule.get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+        };
+        let Some(exprs) = rule.get("expr").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let Some(counter) = exprs.iter().find_map(|e| e.get("counter")) else {
+            continue;
+        };
+        let value = |key: &str| {
+            counter
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        };
+        let (packets, bytes) = (value("packets"), value("bytes"));
+
+        if let Some(id) = text("comment")
+            .strip_prefix("detona:id=")
+            .and_then(|id| id.parse::<u32>().ok())
+        {
+            let entry = out.rules.entry(id).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(packets);
+            entry.1 = entry.1.saturating_add(bytes);
+        }
+        // NAT chains see a connection the filter chains already counted.
+        if text("chain").ends_with("_nat") {
+            continue;
+        }
+        let has = |verdict: &str| exprs.iter().any(|e| e.get(verdict).is_some());
+        let total = if has("accept") {
+            &mut out.accepted
+        } else if has("drop") {
+            &mut out.dropped
+        } else if has("reject") {
+            &mut out.rejected
+        } else {
+            continue;
+        };
+        *total = total.saturating_add(packets);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -956,9 +1047,11 @@ log = true
         let script = NftablesCompiler::render(&cfg).unwrap();
 
         // ADR-0002: NEVER global flush ruleset
-        assert!(!script
-            .lines()
-            .any(|l| !l.trim_start().starts_with('#') && l.contains("flush ruleset")));
+        assert!(
+            !script
+                .lines()
+                .any(|l| !l.trim_start().starts_with('#') && l.contains("flush ruleset"))
+        );
         assert!(script.contains("table inet detona {"));
         assert!(script.contains("set zone_WAN {"));
         assert!(script.contains("set bogons_v4 {"));
@@ -966,12 +1059,20 @@ log = true
         assert!(script.contains("dnat ip to 10.20.0.10:8443"));
         assert!(script.contains("comment \"detona:nat_hairpin=2\""));
         assert!(script.contains("oifname @zone_WAN ip saddr 192.168.10.0/24 counter masquerade"));
-        assert!(script.contains("ip daddr 10.20.0.10 tcp dport 8443 counter accept comment \"detona:nat_auto=2\""));
+        assert!(script.contains(
+            "ip daddr 10.20.0.10 tcp dport 8443 counter accept comment \"detona:nat_auto=2\""
+        ));
         // ADR-0007: WireGuard UDP + Web UI restricted to VPN_MGMT
         assert!(script.contains("udp dport 51820 counter accept comment \"detona:wg=wg-mgmt\""));
-        assert!(script.contains("iifname @zone_VPN_MGMT tcp dport 8443 counter accept comment \"detona:web_ui\""));
+        assert!(script.contains(
+            "iifname @zone_VPN_MGMT tcp dport 8443 counter accept comment \"detona:web_ui\""
+        ));
         // Policy counter + NFLOG group 10
-        assert!(script.contains("log group 10 prefix \"detona:id=100 \" accept comment \"detona:id=100\""));
+        assert!(
+            script.contains(
+                "log group 10 prefix \"detona:id=100 \" accept comment \"detona:id=100\""
+            )
+        );
     }
 
     #[test]
@@ -988,7 +1089,9 @@ log = true
             "iifname \"eth1\" ip saddr 198.51.100.25 meta l4proto esp counter accept comment \"detona:ipsec_esp=matriz-filial-sp\""
         ));
         // NAT exemption before Masquerade
-        assert!(script.contains("meta ipsec exists counter accept comment \"detona:ipsec_nat_exempt\""));
+        assert!(
+            script.contains("rt ipsec exists counter accept comment \"detona:ipsec_nat_exempt\"")
+        );
         // MSS clamping on VPN_S2S zone
         assert!(script.contains(
             "oifname @zone_VPN_S2S tcp flags syn tcp option maxseg size set rt mtu comment \"detona:ipsec_mss=matriz-filial-sp\""
@@ -996,34 +1099,33 @@ log = true
     }
 
     #[test]
-    fn parses_nft_json_counters_by_rule_id() {
-        let sample = r#"{
-            "nftables": [
-                {
-                    "rule": {
-                        "family": "inet",
-                        "table": "detona",
-                        "chain": "forward",
-                        "comment": "detona:id=100",
-                        "expr": [
-                            { "counter": { "packets": 42, "bytes": 8192 } }
-                        ]
-                    }
-                },
-                {
-                    "rule": {
-                        "family": "inet",
-                        "table": "detona",
-                        "chain": "forward",
-                        "comment": "detona:id=100",
-                        "expr": [
-                            { "counter": { "packets": 8, "bytes": 1024 } }
-                        ]
-                    }
-                }
-            ]
-        }"#;
-        let map = parse_nft_json_counters(sample).unwrap();
-        assert_eq!(map.get(&100), Some(&(50, 9216)));
+    fn totals_counters_per_rule_and_per_verdict() {
+        let rule = |chain: &str, comment: &str, packets: u64, verdict: &str| {
+            serde_json::json!({ "rule": {
+                "chain": chain,
+                "comment": comment,
+                "expr": [{ "counter": { "packets": packets, "bytes": packets * 10 } }, { verdict: null }]
+            }})
+        };
+        let listing = serde_json::json!({ "nftables": [
+            rule("forward", "detona:id=100", 42, "accept"),
+            rule("forward", "detona:id=100", 8, "accept"),
+            rule("input", "detona:default", 5, "drop"),
+            rule("input", "detona:id=7", 2, "reject"),
+            rule("postrouting_nat", "detona:ipsec_nat_exempt", 99, "accept"),
+        ]});
+        let snap = collect_counters(&listing);
+        assert_eq!(snap.rules.get(&100), Some(&(50, 500)));
+        assert_eq!((snap.accepted, snap.dropped, snap.rejected), (50, 5, 2));
+    }
+
+    #[test]
+    fn default_reject_is_honored() {
+        let mut cfg = FirewallConfig::built_in_example();
+        cfg.defaults.action = Action::Reject {
+            mode: detona_core::RejectMode::IcmpAdminProhibited,
+        };
+        let script = NftablesCompiler::render(&cfg).unwrap();
+        assert!(script.contains("reject with icmpx admin-prohibited comment \"detona:default\""));
     }
 }

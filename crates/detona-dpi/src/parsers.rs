@@ -66,12 +66,17 @@ impl L7Observation {
 
 /// Dispatches L7 metadata parsing based on transport protocol, port hints, and payload magic bytes.
 #[must_use]
-pub fn parse_l7_payload(protocol: Protocol, dst_port: Option<u16>, payload: &[u8]) -> L7Observation {
+pub fn parse_l7_payload(
+    protocol: Protocol,
+    dst_port: Option<u16>,
+    payload: &[u8],
+) -> L7Observation {
     if payload.is_empty() {
         return L7Observation::Unknown;
     }
 
-    if protocol == Protocol::Udp && dst_port == Some(53)
+    if protocol == Protocol::Udp
+        && dst_port == Some(53)
         && let Some(dns) = parse_dns_query(payload)
     {
         return dns;
@@ -114,7 +119,10 @@ pub fn parse_dns_query(payload: &[u8]) -> Option<L7Observation> {
     if qname.is_empty() {
         return None;
     }
-    let qtype_bytes: [u8; 2] = payload.get(next_offset..next_offset.checked_add(2)?)?.try_into().ok()?;
+    let qtype_bytes: [u8; 2] = payload
+        .get(next_offset..next_offset.checked_add(2)?)?
+        .try_into()
+        .ok()?;
     let qtype = u16::from_be_bytes(qtype_bytes);
 
     Some(L7Observation::DnsQuery {
@@ -307,9 +315,7 @@ fn parse_sni_extension(data: &[u8]) -> Option<String> {
         let end = start.checked_add(name_len)?;
         let bytes = list.get(start..end)?;
         if name_type == 0x00 {
-            return std::str::from_utf8(bytes)
-                .ok()
-                .map(str::to_ascii_lowercase);
+            return std::str::from_utf8(bytes).ok().map(str::to_ascii_lowercase);
         }
         pos = end;
     }
@@ -369,7 +375,13 @@ pub fn parse_http_request(payload: &[u8]) -> Option<L7Observation> {
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("host") {
-                host = Some(v.trim().split(':').next().unwrap_or("").to_ascii_lowercase());
+                host = Some(
+                    v.trim()
+                        .split(':')
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase(),
+                );
             } else if k.eq_ignore_ascii_case("user-agent") {
                 user_agent = Some(v.trim().to_owned());
             }

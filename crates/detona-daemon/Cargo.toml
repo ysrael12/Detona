@@ -1,0 +1,28 @@
+[package]
+name = "detona-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+detona-backend.workspace = true
+detona-core.workspace = true
+detona-intel.workspace = true
+detona-net.workspace = true
+detona-obs.workspace = true
+detona-web.workspace = true
+ipnet.workspace = true
+libc.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+
+[lints]
+workspace = true

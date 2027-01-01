@@ -72,6 +72,35 @@ impl<'de> Deserialize<'de> for ZoneName {
     }
 }
 
+/// Returns `true` if `name` is a Linux interface name that is safe to embed in generated scripts.
+///
+/// Stricter than the kernel: only ASCII letters, digits, and `. _ - @ :`, up to 15 bytes.
+#[must_use]
+pub fn is_valid_interface_name(name: &str) -> bool {
+    (1..=15).contains(&name.len()) && name != "." && name != ".." && is_script_safe(name)
+}
+
+/// Returns `true` if `name` is a tunnel identifier that is safe to embed in generated scripts.
+#[must_use]
+pub fn is_valid_tunnel_name(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && is_script_safe(name)
+}
+
+/// Returns `true` if `value` can be written inside a double-quoted value of a generated config file.
+#[must_use]
+pub fn is_safe_config_value(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.len() <= 512
+        && !value
+            .chars()
+            .any(|c| c.is_control() || "\"\\{}#$`".contains(c))
+}
+
+fn is_script_safe(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@' | b':'))
+}
+
 /// Packet traversal direction on an edge gateway (Spec 03 / Spec 05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -139,7 +168,10 @@ impl ProtocolSpec {
             Self::Icmpv6 => matches!(proto, Protocol::Icmpv6),
             Self::Number(n) => matches!(
                 (n, proto),
-                (6, Protocol::Tcp) | (17, Protocol::Udp) | (1, Protocol::Icmp) | (58, Protocol::Icmpv6)
+                (6, Protocol::Tcp)
+                    | (17, Protocol::Udp)
+                    | (1, Protocol::Icmp)
+                    | (58, Protocol::Icmpv6)
             ),
         }
     }
@@ -359,6 +391,18 @@ impl IpRange {
         Ok(Self { start, end })
     }
 
+    /// First address of the range (inclusive).
+    #[must_use]
+    pub const fn start(self) -> IpAddr {
+        self.start
+    }
+
+    /// Last address of the range (inclusive).
+    #[must_use]
+    pub const fn end(self) -> IpAddr {
+        self.end
+    }
+
     /// Returns `true` if `addr` falls within `[start, end]`.
     #[must_use]
     pub fn contains(self, addr: IpAddr) -> bool {
@@ -440,6 +484,29 @@ mod tests {
         let net: IpMatch = "192.168.10.0/24".parse().unwrap();
         assert!(net.contains("192.168.10.42".parse().unwrap()));
         assert!(!net.contains("192.168.11.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn script_embedded_names_reject_quotes_newlines_and_overlong_values() {
+        for ok in ["eth0", "eth2.10", "wg-mgmt", "veth_lan@if3"] {
+            assert!(is_valid_interface_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "..",
+            "eth 0",
+            "eth0\" accept",
+            "eth0\n",
+            "eth*",
+            "a/b",
+            "abcdefghijklmnop",
+        ] {
+            assert!(!is_valid_interface_name(bad), "{bad:?}");
+        }
+        assert!(is_valid_tunnel_name("matriz-filial-sao-paulo"));
+        assert!(!is_valid_tunnel_name("sp\" drop"));
+        assert!(is_safe_config_value("C=BR, O=Empresa, CN=fw-sp"));
+        assert!(!is_safe_config_value("fw\n}"));
     }
 
     #[test]
