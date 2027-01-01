@@ -11,10 +11,11 @@ use std::net::IpAddr;
 /// Chain holding the only Multi-WAN rules that change with gateway health.
 pub(crate) const WAN_CHAIN: &str = "wan_steer";
 /// Upper bound on tracked sources per limit, so a spoofed flood cannot exhaust kernel memory.
-const SET_SIZE: u32 = 65_535;
+pub(crate) const SET_SIZE: u32 = 65_535;
 
 /// `(address family keyword, nft set type, set name suffix)`.
-const FAMILIES: [(&str, &str, &str); 2] = [("ip", "ipv4_addr", "v4"), ("ip6", "ipv6_addr", "v6")];
+pub(crate) const FAMILIES: [(&str, &str, &str); 2] =
+    [("ip", "ipv4_addr", "v4"), ("ip6", "ipv6_addr", "v6")];
 
 pub(crate) fn write_dos(out: &mut String, config: &FirewallConfig) {
     if config.dos.is_empty() {

@@ -1,177 +1,213 @@
-# Detona — Linux Edge Firewall in Rust
+# Detona
 
-![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust)
-![Platform](https://img.shields.io/badge/Platform-Linux-blue?logo=linux)
-![Status](https://img.shields.io/badge/Status-NGFW%20v0.6%20%E2%80%94%20HTMX%20%2B%203D%20VPN%20%2B%20Daemon-brightgreen)
-![Architecture](https://img.shields.io/badge/Architecture-C4%20%2B%20ADRs-purple)
+**Firewall de borda para Linux, escrito em Rust.** Transforma uma máquina Linux no gateway da rede: filtro, NAT, Multi-WAN, QoS e VPN, tudo em um único arquivo TOML, com uma interface Web.
 
-**Detona** é um **firewall de borda (gateway / perimeter firewall)** em **Rust** para Linux, inspirado em recursos de firewalls corporativos como **pfSense** e **FortiGate**.
+![Rust 2024](https://img.shields.io/badge/Rust-2024-orange?logo=rust)
+![Linux](https://img.shields.io/badge/Linux-nftables-blue?logo=linux)
+![Versão 0.6](https://img.shields.io/badge/vers%C3%A3o-0.6-informational)
+![Em desenvolvimento](https://img.shields.io/badge/status-em%20desenvolvimento-yellow)
 
-A proposta do projeto é unir a velocidade e maturidade do **Data Plane nativo do kernel Linux** (`nftables`, `nf_conntrack`, `tc`, Policy-Based Routing) com um **Control Plane e motor L7 seguros em Rust** (`NFQUEUE`, `etherparse`, `ratatui`), sem abrir mão de observabilidade em tempo real, configuração declarativa e proteção contra lockout.
+> [!WARNING]
+> O projeto está em desenvolvimento e ainda não foi usado em produção. Teste primeiro em uma máquina com acesso ao console.
 
----
+[Experimentar](#experimente-sem-root) · [Recursos](#recursos) · [Configuração](#configuração) · [Instalação](#instalação) · [Comandos](#comandos) · [Documentação](#documentação)
 
-## Por que o Detona?
+## Por que usar
 
-| Princípio | Como o Detona resolve |
-| :--- | :--- |
-| **Data Plane Híbrido (sem eBPF obrigatório na v1)** | Filtragem L3/L4 stateful, NAT, sets $O(1)$ e meters DoS rodam nativamente no kernel via `nftables`; apenas os primeiros pacotes de fluxos L7 vão ao userspace via `NFQUEUE` (`queue bypass`) com offload posterior via `ct mark` ([ADR-0001](./docs/v1/architecture/adr/ADR-0001-dataplane-hibrido-nftables-nfqueue-sem-ebpf-inicial.md), [ADR-0004](./docs/v1/architecture/adr/ADR-0004-inspecao-l7-sem-mitm-com-offload-ct-mark.md)). |
-| **Convivência Segura no Host** | Opera isoladamente na tabela `table inet detona` com commits atômicos — nunca executa `flush ruleset` global para não quebrar Docker, libvirt ou serviços locais ([ADR-0002](./docs/v1/architecture/adr/ADR-0002-tabela-isolada-inet-detona-e-commits-atomicos.md)). |
-| **Zero Trust Management (Web UI via VPN + MFA)** | A interface gráfica Web (`detona-web`) fica acessível **por padrão somente via túnel VPN WireGuard** (`wg-mgmt`), com login **Argon2id + MFA TOTP obrigatório** e setup inicial guiado pela **TUI** (`detona setup` com QR Codes de MFA e WireGuard). ([ADR-0007](./docs/v1/architecture/adr/ADR-0007-web-ui-acesso-padrao-via-wireguard-mfa-e-setup-tui.md)). |
-| **Zero Lockout em Produção** | Regra Anti-Lockout nas zonas `MGMT`/`VPN_MGMT` + *dead-man's switch* (`detona apply --confirm-timeout 60`): se você bloquear o próprio acesso, o firewall reverte automaticamente para a última revisão boa ([ADR-0005](./docs/v1/architecture/adr/ADR-0005-safe-apply-com-dead-mans-switch-e-anti-lockout.md)). |
-| **Testável sem Root** | Modo `dry-run` e replay determinístico de arquivos `.pcap` reais via `libpcap` + `etherparse`, além de testes contra o kernel real em Linux Network Namespaces (`netns`). |
+- **Você não se tranca para fora.** Todo `apply` pede confirmação. Sem ela, as regras anteriores voltam sozinhas em 60 segundos, mesmo que o SSH caia.
+- **Convive com o que já roda no host.** O Detona só mexe nas regras da própria tabela, `inet detona`, e nunca apaga as do Docker ou do libvirt.
+- **Não amplia regras em silêncio.** Um critério que o kernel não consegue aplicar gera erro, nunca uma regra mais permissiva.
+- **Administração fechada por padrão.** A interface Web só escuta dentro do túnel WireGuard e exige senha e MFA.
+- **Dá para testar sem root.** Veja as regras geradas, avalie um `.pcap` ou abra a interface Web em simulação.
 
----
+## Experimente sem root
 
-## Arquitetura (C4 Model)
+Você precisa de Linux, Rust estável recente (testado com a 1.99) e dos arquivos de desenvolvimento da `libpcap` (`libpcap-dev` no Debian/Ubuntu, `libpcap-devel` no Fedora/RHEL).
 
-### Contexto na Borda da Rede (C4 Nível 1)
-![Detona C4 Context](./docs/v1/architecture/images/c4-context.png)
-
-### Containers & Planos (C4 Nível 2)
-![Detona C4 Container](./docs/v1/architecture/images/c4-container.png)
-
-> Veja todos os **16 diagramas C4/Dinâmicos** (componentes e sequências de bootstrap TUI/WireGuard/MFA, failover Multi-WAN, offload L7, auto-ban de port scan e safe-apply rollback) em [docs/v1/architecture/README.md](./docs/v1/architecture/README.md).
-
----
-
-## Estado Atual (`v0.6`, em desenvolvimento)
-
-### Funciona de ponta a ponta pelo binário `detona`
-- **Filtro e NAT no kernel:** o compilador `nftables` e o motor em Rust seguem a mesma semântica, comparada por um teste contra o kernel real. Critério que não pode ser traduzido gera erro, nunca uma regra mais ampla.
-- **Safe Apply em todos os caminhos** (CLI, Web UI e daemon): sem confirmação, volta a última revisão confirmada, mesmo após queda de SSH ou reinício.
-- **Daemon `detonad`:** dono das regras, socket de controle, log de eventos JSONL, contadores reais e download de threat feeds de IP.
-- **Multi-WAN:** sondas por link, failover, balanceamento por peso, menor latência e regras SD-WAN. Cada conexão permanece no seu link.
-- **DoS e port scan (`[[dos]]`):** limites por origem no kernel, em IPv4 e IPv6, com bloqueio automático e `detona bans --unban`.
-- **QoS (`[qos]`):** filas HTB + FQ_CoDel ou CAKE na saída de cada interface.
-- **OpenVPN:** autoridade certificadora, perfis `.ovpn` e revogação. O processo `openvpn` é iniciado por você.
-- **Web UI (HTMX + Three.js, offline):** HTTPS, Argon2id + TOTP, CSRF, RBAC, rascunho de políticas com diff e confirmação em 60 s. Valor sem fonte aparece como "—".
-- **`detona setup`:** gera configuração, conta, MFA, certificado TLS e chaves WireGuard que o daemon aceita sem ajustes.
-- **Ferramentas:** `validate`, `diff`, `revisions`, `rollback`, `observe`, `replay`, `dashboard`, `vpn` e `dpi test`.
-
-### Ainda não funciona, ou depende de você
-- **DPI inline (`NFQUEUE`)**, DNS Sinkhole e enforcement de feeds de domínio, Hosts e JA3 (hoje `detona-dpi` só roda em `detona dpi test`, e o daemon só aplica feeds `PlainIpCidr` com `action = drop`).
-- **Objetos dinâmicos (`Fqdn`, `GeoCountry`, `InterfaceNet`) e GeoIP:** existem no schema, mas ainda não são resolvidos/atualizados pelo daemon em sets do kernel.
-- **Logs por pacote (`NFLOG`) e TUI ao vivo:** o kernel marca `log group 10`, mas o daemon ainda não consome `NFLOG` e o `detona dashboard` ainda lê snapshot estático local (sem conectar ao `detonad.sock`).
-- **Web UI além de Policies:** só Policies tem CRUD + Safe Apply na UI; NAT, Objects/Schedules, Zonas/Multi-WAN/QoS, Peers VPN, CRUD de contas RBAC (`detona user`) e Live Logs/Bans ainda são configurados via TOML/CLI. Além disso, `/metrics` não exige autenticação e o polling de 5 s renova a sessão enquanto a aba está visível.
-- **Túneis:** o Detona gera chaves, PKI, CRL e configuração (IPsec validado com strongSwan 6.0.6; OpenVPN validado com `openvpn` real), mas não sobe `wg-*`/`xfrm*`, não chama `swanctl`/`openvpn` nem mede `UP/DOWN`/handshake real dos túneis. Use `wg-quick`, `swanctl` e `openvpn`.
-- **Detalhes de kernel e Fase 4/5:** `synproxy`, teto individual de banda por IP no QoS, liberação automática de ICMPv6 NDP em `input` (quando `default = DROP`), eBPF/XDP (`aya`), HA (VRRP + Conntrack Sync) e serviços de appliance (VLAN/PPPoE, DHCP/DNS, BGP/OSPF). Veja a lista completa em [docs/roadmap.md](./docs/roadmap.md).
-
-### Roadmap de Evolução (Firewall de Borda)
-
-| Fase | Escopo Principal | Status |
-| :--- | :--- | :---: |
-| **Fase 0** | Cargo Workspace unificado, integração `detona` + `filters`, CLI (`clap`), config `detona.toml`, descoberta nativa Linux, separação de `log: bool` da `Action` | Concluída |
-| **Fase 1** | Interfaces/VLANs, Security Zones (`WAN`/`LAN`/`DMZ`/`VPN_MGMT`), CIDRs/Ranges/Groups/Schedules, TCP flags/scrubbing, Conntrack stateful e `ArcSwap`. Falta resolução dinâmica de `Fqdn`/`GeoCountry`/`InterfaceNet` | Parcial |
-| **Fase 2** | `NftablesBackend` atômico (`table inet detona`), NAT (Masquerade, SNAT, DNAT/VIP, 1:1, Hairpin), WireGuard `wg-mgmt`, `detona setup`, Safe Apply e `netns`. Falta NDP IPv6 automático em `input` | Parcial |
-| **Fase 3** | Threat feeds de IP, DoS/port-scan no kernel, QoS `tc`, Multi-WAN/SD-WAN, Web UI, `/metrics` e TUI 6 abas prontos. Faltam DPI inline (`NFQUEUE`), feeds domínio/JA3/GeoIP, `NFLOG` live e TUI via IPC | Parcial |
-| **Fase 4** | `detonad`, Web UI HTMX + Three.js 3D (Spec 17), OpenVPN PKI/CRL, IPsec (`swanctl`) e RBAC prontos. Faltam CRUDs restantes na UI, subida/telemetria viva de túneis VPN, eBPF/XDP (`aya`) e HA (VRRP) | Em andamento |
-| **Fase 5** | Serviços opcionais de appliance de borda: provisionamento VLAN/PPPoE, DHCP/DNS local por zona e BGP/OSPF sobre VTI | Planejado |
-
----
-
-## Como Rodar
-
-### Pré-requisitos
-- Linux com toolchain Rust (`edition = "2024"`)
-- `libpcap-dev` (para `detona-capture`)
-- Permissões de captura (`sudo` ou `CAP_NET_RAW` + `CAP_NET_ADMIN`) apenas para `observe` / `tui` ao vivo
-
-### Comandos Principais
 ```bash
-# Validar configuração de gateway multi-zona (exit code 3 em caso de erro)
-cargo run -- validate configs/detona.edge.example.toml
+git clone https://github.com/ysrael12/Detona.git
+cd Detona
+cargo build
 
-# Inspecionar ruleset atômico `table inet detona` gerado (sem root!)
-cargo run -- --config configs/detona.edge.example.toml apply --dry-run
+# Valida a configuração de exemplo
+./target/debug/detona validate configs/detona.edge.example.toml
 
-# Executar o TUI Setup Wizard (porta UI, Admin Argon2id, MFA TOTP QR, WireGuard QR)
-cargo run -- setup --output-dir ./detona-bootstrap
+# Mostra as regras nftables que seriam aplicadas
+./target/debug/detona -c configs/detona.edge.example.toml apply --dry-run
 
-# Gerar par de chaves X25519 ou provisionar peer WireGuard com QR Code no terminal
-cargo run -- vpn keygen
-cargo run -- vpn peer-add admin-laptop --endpoint 203.0.113.10:51820
-
-# Aplicar no kernel: pede confirmação e desfaz sozinho em 60 s se você perder o acesso
-sudo detona --config /var/lib/detona/detona.toml apply
-sudo detona confirm        # confirma de outra sessão, quando o daemon está rodando
-sudo detona rollback       # volta à última revisão confirmada diferente da atual
-
-# Rodar o laboratório automatizado em Network Namespaces
-sudo ./tests/netns/run_edge_lab.sh
-
-# Multi-WAN, QoS, DoS e OpenVPN com o daemon real, isolado e sem sudo
-./tests/netns/run_gateway_lab.sh
-
-# IPsec entre dois gateways com strongSwan real (ou STRONGSWAN_ROOT=<pacote extraído>)
-./tests/netns/run_ipsec_lab.sh
-
-# Ver e desfazer bloqueios automáticos
-sudo detona bans
-sudo detona bans --unban 198.51.100.7
-
-# OpenVPN: criar a CA, imprimir a configuração do servidor, emitir e revogar clientes
-sudo detona --config /var/lib/detona/detona.toml vpn openvpn acesso init
-sudo detona --config /var/lib/detona/detona.toml vpn openvpn acesso server
-sudo detona --config /var/lib/detona/detona.toml vpn openvpn acesso add-client ana --output ana.ovpn
-sudo detona --config /var/lib/detona/detona.toml vpn openvpn acesso revoke-client ana
-
-# Abrir o TUI Edge Dashboard em 6 abas (Overview, Traffic, Policies, Sessions, Security, Capture)
-cargo run -- --config configs/detona.edge.example.toml dashboard
-
-# Listar os 21 feeds gratuitos de Threat Intelligence (ou filtrar por perfil)
-cargo run -- feeds list --profile security_core
-
-# Testar o motor DPI / DomainSuffixTrie contra domínios e wildcards
-cargo run -- dpi test --domain track.ads.example.com
-
-# Ver a Web UI em simulação, só em loopback e com contas de demonstração
-cargo run -- --config configs/detona.edge.example.toml web serve --allow-local-dev --port 8443
-
-# Rodar o daemon em simulação: não toca no kernel, na configuração nem na rede
-cargo run -- --config configs/detona.edge.example.toml daemon --allow-local-dev
-
-# Listar interfaces Linux nativamente (suporta --json)
-cargo run -- interfaces
-
-# Abrir TUI de seleção de interface e iniciar observação dry-run
-sudo cargo run -- --config configs/detona.example.toml tui
-
-# Observar interface diretamente com filtro BPF
-sudo cargo run -- --config configs/detona.example.toml observe eth0 --bpf "tcp port 443 or port 22"
-
-# Avaliar arquivo .pcap offline (sem precisar de root) com resumo JSON
-cargo run -- --config configs/detona.example.toml replay --pcap captura.pcap --json
-
-# Rodar todos os testes e Clippy no workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+# Abre a interface Web em simulação, só no próprio computador
+./target/debug/detona -c configs/detona.edge.example.toml web serve --allow-local-dev
 ```
 
-### Instalar como serviço
+O último comando mostra o endereço e as contas de demonstração. Na compilação de debug, ele leva uns 20 segundos para responder.
+
+## Recursos
+
+| Área | O que funciona hoje |
+| :--- | :--- |
+| **Filtro** | Zonas, objetos, agendas, regras com estado, limites de sessão e proteção contra endereços falsificados, em IPv4 e IPv6 |
+| **NAT** | Masquerade, SNAT, redirecionamento de portas, 1:1 e hairpin |
+| **Multi-WAN** | Failover, balanceamento por peso, menor latência e regras por origem ou porta |
+| **QoS** | Filas HTB + FQ_CoDel ou CAKE na saída de cada interface |
+| **DoS e varredura de portas** | Limites por origem no kernel, com bloqueio automático |
+| **Threat feeds** | Listas de IP baixadas e aplicadas pelo daemon |
+| **VPN** | Chaves, certificados e configuração para WireGuard, OpenVPN e IPsec |
+| **Interface Web** | Edição de políticas com diff e confirmação, MFA e perfis de acesso. Funciona sem internet |
+| **Operação** | Histórico de revisões, rollback, log em JSONL, syslog e métricas Prometheus |
+
+### Limitações atuais
+
+- **Túneis:** o Detona gera a configuração, mas você os inicia com `wg-quick`, `swanctl` ou `openvpn`.
+- **Interface Web:** edita apenas políticas. O restante é feito no TOML ou na linha de comando.
+- **Inspeção L7:** existe só como ferramenta de teste (`dpi test`). Ainda não filtra tráfego real.
+- **Threat feeds:** listas de domínios, hosts e JA3 são ignoradas.
+- **Objetos `fqdn`, `geo_country` e `interface_net`:** são aceitos, mas ainda não correspondem a nenhum endereço.
+- **Logs por pacote:** os bloqueios aparecem nos contadores, mas não como eventos individuais.
+- **`/metrics`:** não exige autenticação.
+
+O que falta em cada fase está no [roadmap](./docs/roadmap.md).
+
+## Configuração
+
+Um gateway simples, em que a LAN navega e todo o resto é bloqueado:
+
+```toml
+schema_version = 1
+
+[system]
+enable_ipv4_forwarding = true
+
+[defaults]
+action = { type = "drop" }
+
+[[zones]]
+name = "WAN"
+members = ["eth0"]
+block_bogons = true
+
+[[zones]]
+name = "LAN"
+members = ["eth1"]
+allow_mgmt_input = true        # o SSH desta zona nunca é bloqueado
+
+[[nat]]
+id = 1
+type = "masquerade"
+name = "Saída da LAN"
+out_zone = "WAN"
+src_cidr = "192.168.10.0/24"
+
+[[policies]]
+id = 100
+name = "LAN navega na internet"
+src_zone = "LAN"
+dst_zone = "WAN"
+action = { type = "accept" }
+```
+
+O exemplo [`detona.edge.example.toml`](./configs/detona.edge.example.toml) inclui DMZ, VPN e redirecionamento de portas.
+
+> [!IMPORTANT]
+> Três padrões podem surpreender:
+> - `enable_ipv4_forwarding` e `enable_ipv6_forwarding` são `false`, e isso **desliga o encaminhamento do host inteiro**, inclusive para contêineres e VMs.
+> - Cada zona usa `rpf_mode = "strict"`: só entra tráfego de redes que tenham rota de volta pela mesma interface. Com Multi-WAN, use `"loose"` na WAN.
+> - Cada IP de origem pode ter até 2.000 sessões. Ajuste em `[conntrack]` se houver um proxy ou servidor DNS interno.
+
+## Instalação
+
 ```bash
+cargo build --release
 sudo install -m 0755 target/release/detona /usr/local/bin/detona
-sudo install -D -m 0644 deploy/detona.sysusers.conf /usr/lib/sysusers.d/detona.conf && sudo systemd-sysusers
+
+# Usuário do serviço, catálogo de feeds e unit do systemd
+sudo install -D -m 0644 deploy/detona.sysusers.conf /usr/lib/sysusers.d/detona.conf
+sudo systemd-sysusers
 sudo install -D -m 0644 configs/feeds.presets.toml /etc/detona/feeds.presets.toml
 sudo install -m 0644 deploy/detonad.service /etc/systemd/system/detonad.service
+
+# Assistente: interfaces, conta de administrador, MFA, certificado e WireGuard
 sudo detona setup --output-dir /var/lib/detona
 sudo chown -R detona:detona /var/lib/detona
 ```
-Suba a interface WireGuard `wg-mgmt` antes de iniciar o `detonad`: a Web UI escuta somente no endereço dela. Teste primeiro em uma máquina com acesso ao console.
 
----
+Suba a interface WireGuard `wg-mgmt`, porque a interface Web escuta somente no endereço dela. Depois, inicie o serviço:
 
-## Documentação, Modelagem e Specs
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now detonad
+```
 
-Toda a engenharia de borda do projeto está documentada em `docs/`:
+## Comandos
 
-- [docs/README.md](./docs/README.md) — Índice geral da documentação
-- [docs/architecture.md](./docs/architecture.md) — Diagnóstico do código, fluxo de pacotes (`prerouting -> forward/input -> postrouting -> tc`) e workspace alvo
-- [docs/roadmap.md](./docs/roadmap.md) — Plano de melhorias detalhado por fase
-- [docs/feature-matrix.md](./docs/feature-matrix.md) — Matriz comparativa **pfSense vs. FortiGate vs. Detona**
-- [docs/v1/architecture/README.md](./docs/v1/architecture/README.md) — **Modelagem C4 (16 diagramas PlantUML + PNG)** e **7 ADRs**
+Os comandos que leem a configuração usam `-c <arquivo>`. `detona <comando> --help` mostra todas as opções.
 
-### Especificações Técnicas (`docs/specs/`)
+| Comando | Para que serve |
+| :--- | :--- |
+| `detona validate <arquivo>` | Confere a configuração |
+| `detona diff` | Compara o arquivo com a última revisão salva |
+| `sudo detona apply` | Aplica e pede confirmação |
+| `sudo detona confirm` | Confirma a partir de outra sessão, com o daemon rodando |
+| `sudo detona rollback` | Volta à revisão confirmada anterior |
+| `sudo detona bans --unban <ip>` | Desfaz um bloqueio automático. Sem `--unban`, lista os bloqueados |
+| `detona vpn peer-add <nome>` | Cria um cliente WireGuard, com QR Code |
+| `detona vpn openvpn <túnel> add-client <nome>` | Emite um perfil `.ovpn` |
+| `detona vpn ipsec-render` | Gera a configuração do strongSwan |
+| `detona replay --pcap <arquivo>` | Avalia uma captura contra as políticas |
+| `sudo detona observe <interface>` | Mostra a decisão para cada pacote ao vivo, sem bloquear |
+| `detona feeds list` | Lista os threat feeds disponíveis |
+
+## Como funciona
+
+O kernel faz o trabalho pesado: `nftables` filtra e traduz endereços, `tc` controla a banda e o roteamento por política escolhe o link. O Detona valida a configuração, gera as regras, aplica tudo de forma atômica e acompanha o estado pelo daemon `detonad`.
+
+![Visão dos componentes do Detona](./docs/v1/architecture/images/c4-container.png)
+
+O diagrama mostra a arquitetura alvo, que inclui a inspeção L7 ainda não integrada.
+
+<details>
+<summary>Organização do código</summary>
+
+| Crate | Responsabilidade |
+| :--- | :--- |
+| `detona-core` | Configuração, validação e motor de políticas |
+| `detona-backend` | Geração e aplicação das regras `nftables` |
+| `detona-net` | Interfaces, Multi-WAN e QoS |
+| `detona-vpn` | WireGuard, OpenVPN e IPsec |
+| `detona-intel` | Threat feeds |
+| `detona-dpi` | Inspeção L7 (DNS, TLS, HTTP, SSH, BitTorrent) |
+| `detona-capture` | Captura ao vivo e leitura de `.pcap` |
+| `detona-obs` | Eventos, métricas, revisões e Safe Apply |
+| `detona-web` | Interface Web |
+| `detona-daemon` | Daemon `detonad` |
+| `detona-cli` | Comando `detona`, assistente e painel no terminal |
+
+</details>
+
+## Desenvolvimento
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Os laboratórios testam o binário contra o kernel real, em redes virtuais descartáveis. Rode `cargo build` antes, porque `cargo test` não atualiza o binário.
+
+```bash
+./tests/netns/run_gateway_lab.sh     # Multi-WAN, QoS, DoS e OpenVPN, sem sudo
+./tests/netns/run_ipsec_lab.sh       # IPsec entre dois gateways, requer strongSwan
+sudo ./tests/netns/run_edge_lab.sh   # Filtro e NAT
+```
+
+## Documentação
+
+- [Roadmap](./docs/roadmap.md): o que está pronto e o que falta
+- [Arquitetura](./docs/architecture.md): fluxo dos pacotes e decisões gerais
+- [Diagramas C4 e ADRs](./docs/v1/architecture/README.md): componentes, sequências e decisões registradas
+- [Comparativo com pfSense e FortiGate](./docs/feature-matrix.md)
+
+<details>
+<summary>Especificações por módulo</summary>
 
 | # | Módulo | # | Módulo |
 | :-: | :--- | :-: | :--- |
@@ -186,34 +222,4 @@ Toda a engenharia de borda do projeto está documentada em `docs/`:
 | 08 | [Threat Feeds, Blocklists & GeoIP](./docs/specs/08-threat-feeds-geoip.md) | 17 | [UI/UX & Design System](./docs/specs/17-ui-ux-antislop-and-design-system.md) |
 | 18 | [Hardening & Lacunas Funcionais](./docs/specs/18-hardening-and-functional-gaps.md) | | |
 
----
-
-## Estrutura Atual do Repositório
-
-```text
-Detona/
-├── Cargo.toml                   # Workspace unificado (11 crates, lints + workspace deps)
-├── configs/
-│   ├── detona.example.toml      # Configuração minimalista (schema v1)
-│   ├── detona.edge.example.toml # Gateway de borda multi-zona (WAN/LAN/DMZ/VPN_MGMT)
-│   └── feeds.presets.toml       # Catálogo com 21 feeds gratuitos (IP/CIDR, DNSBL, JA3, GeoIP)
-├── crates/
-│   ├── detona-core/             # Tipos validados, zones, objects, dissector L2-L4, conntrack e engine
-│   ├── detona-net/              # Descoberta nativa Linux, QoS (`tc` HTB/FQ_CoDel/CAKE) e Multi-WAN/SD-WAN
-│   ├── detona-capture/          # Captura live libpcap e replay offline .pcap
-│   ├── detona-backend/          # `NftablesBackend` atômico isolado em `table inet detona` + NAT
-│   ├── detona-vpn/              # WireGuard (X25519 + `.conf` + QR Code), `swanctl.conf` e OpenVPN (CA, perfis `.ovpn`, CRL)
-│   ├── detona-intel/            # Threat Feeds (CIDR aggregation + anti-lockout)
-│   ├── detona-dpi/              # DPI L7 zero-`unsafe` (DNS, TLS SNI/ALPN/JA3, HTTP, SSH, BitTorrent)
-│   ├── detona-obs/              # EventPipeline, Syslog RFC 5424, JSONL rotativo, Prometheus `/metrics`, Safe Apply
-│   ├── detona-web/              # Web UI Axum + HTMX embarcada, TLS, Argon2id + MFA TOTP
-│   ├── detona-daemon/           # Supervisor `detonad`: socket de controle, eventos, feeds e sondas
-│   └── detona-cli/              # Binário `detona` (CLI clap + TUI Setup Wizard + TUI Dashboard 6 abas)
-├── tests/netns/                 # Laboratório de integração Linux Network Namespaces
-└── docs/
-    ├── architecture.md          # Visão geral e fluxo de pacotes de borda
-    ├── roadmap.md               # Fases 0 a 4
-    ├── feature-matrix.md        # Comparativo pfSense / FortiGate
-    ├── specs/                   # 19 especificações técnicas (00..18)
-    └── v1/architecture/         # Diagramas C4 (PlantUML + PNG) e 7 ADRs
-```
+</details>

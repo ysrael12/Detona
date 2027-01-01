@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum DecisionReason {
     PacketAnomaly,
     AntiLockout,
+    /// IPv6 neighbor discovery from the same link, always accepted.
+    NeighborDiscovery,
     FloatingPolicy,
     ConntrackEstablished,
     ConntrackInvalid,
@@ -40,6 +42,7 @@ impl fmt::Display for DecisionReason {
         let label = match self {
             Self::PacketAnomaly => "packet_anomaly",
             Self::AntiLockout => "anti_lockout",
+            Self::NeighborDiscovery => "neighbor_discovery",
             Self::FloatingPolicy => "floating_policy",
             Self::ConntrackEstablished => "conntrack_established",
             Self::ConntrackInvalid => "conntrack_invalid",
@@ -304,6 +307,7 @@ impl CompiledPolicySet {
         warnings.extend(mgmt_warns);
         errors.extend(crate::dos::validate_dos(&cfg.dos, &zones));
         errors.extend(cfg.qos.validate());
+        errors.extend(cfg.conntrack.validate());
         if let Err(err) = cfg.routing.validate() {
             errors.push(format!("routing: {err}"));
         }
@@ -662,6 +666,20 @@ impl Engine {
                 matched_rule_id: None,
                 should_log: false,
                 reason: DecisionReason::AntiLockout,
+            };
+        }
+
+        // IPv6 neighbor discovery: a hop limit of 255 proves the sender is on the same link.
+        if pkt.direction == Some(Direction::Input)
+            && pkt.protocol == Protocol::Icmpv6
+            && pkt.ttl == 255
+            && matches!(pkt.icmp_type_code, Some((133..=136, _)))
+        {
+            return Decision {
+                action: Action::Accept,
+                matched_rule_id: None,
+                should_log: false,
+                reason: DecisionReason::NeighborDiscovery,
             };
         }
 

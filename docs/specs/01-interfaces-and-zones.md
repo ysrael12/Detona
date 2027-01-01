@@ -18,8 +18,10 @@ Descobrir, monitorar e classificar todas as interfaces físicas, sub-interfaces 
 2. **Monitoramento reativo:** assinar eventos Netlink (`RTM_NEWLINK`, `RTM_DELLINK`, `RTM_NEWADDR`, `RTM_DELADDR`) para reagir a quedas de link WAN ou renovação de IP via DHCP/PPPoE.
 3. **Security Zones:** agrupar interfaces em zonas exclusivas (cada interface pertence a no máximo **uma** zona, evitando ambiguidade).
 4. **Higiene de Borda (Sysctl & Anti-Spoofing):**
-   - Validar/configurar `net.ipv4.ip_forward = 1` (e IPv6 quando roteado).
-   - Configurar **uRPF (Unicast Reverse Path Filtering)** por zona/interface (`rp_filter = 1` strict para single-WAN ou `2` loose para Multi-WAN assimétrico) e bloqueio opcional de redes bogon/privadas (RFC 1918) na `WAN`.
+   - `system.enable_ipv4_forwarding` e `enable_ipv6_forwarding` são escritos no kernel a cada `apply`, depois das regras. `false` **desliga** o encaminhamento do host.
+   - Ao ligar o encaminhamento IPv6, o kernel passa a ignorar anúncios de roteador. Interfaces que dependem deles precisam de `accept_ra=2`; o `apply` avisa.
+   - **uRPF (Unicast Reverse Path Filtering)** por zona, em IPv4 e IPv6, com `fib` no nftables: `strict` exige rota de volta pela mesma interface, e `loose`, por qualquer uma. Em zonas `loose` ou `disabled`, o `rp_filter` do kernel é afrouxado se estiver em 1.
+   - Bloqueio opcional de redes bogon/privadas (RFC 1918) na `WAN`.
 
 ---
 
@@ -45,8 +47,8 @@ pub enum InterfaceKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RpfMode {
     Disabled,
-    Strict, // rp_filter = 1
-    Loose,  // rp_filter = 2 (recomendado com Multi-WAN)
+    Strict, // rota de volta pela mesma interface
+    Loose,  // rota de volta por qualquer interface (recomendado com Multi-WAN)
 }
 
 #[derive(Debug, Clone)]

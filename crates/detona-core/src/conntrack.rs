@@ -103,6 +103,43 @@ impl Default for ConntrackConfig {
     }
 }
 
+impl ConntrackConfig {
+    /// Returns one message per limit the kernel would reject or read as "no limit".
+    #[must_use]
+    pub fn validate(&self) -> Vec<String> {
+        /// The kernel stores timeouts as clock ticks in 32 bits.
+        const MAX_TIMEOUT: u64 = i32::MAX as u64 / 1000;
+        let max_sessions = i32::MAX as usize;
+        let mut errors = Vec::new();
+        for (name, value) in [
+            ("max_sessions", self.max_sessions),
+            ("max_sessions_per_src_ip", self.max_sessions_per_src_ip),
+        ] {
+            if !(1..=max_sessions).contains(&value) {
+                errors.push(format!(
+                    "conntrack.{name} must be between 1 and {max_sessions}"
+                ));
+            }
+        }
+        for (name, value) in [
+            ("tcp_syn_sent_secs", self.tcp_syn_sent_secs),
+            ("tcp_established_secs", self.tcp_established_secs),
+            ("tcp_fin_wait_secs", self.tcp_fin_wait_secs),
+            ("tcp_time_wait_secs", self.tcp_time_wait_secs),
+            ("udp_unreplied_secs", self.udp_unreplied_secs),
+            ("udp_assured_secs", self.udp_assured_secs),
+            ("icmp_secs", self.icmp_secs),
+        ] {
+            if !(1..=MAX_TIMEOUT).contains(&value) {
+                errors.push(format!(
+                    "conntrack.{name} must be between 1 and {MAX_TIMEOUT}"
+                ));
+            }
+        }
+        errors
+    }
+}
+
 /// 5-tuple identifying one direction of a tracked network flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FlowKey {

@@ -56,7 +56,7 @@ strategy = "lowest_latency"
 candidate_gateways = ["fibra", "lte"]
 ```
 
-- As interfaces precisam de `rp_filter` 0 ou 2. Com 1, o kernel descarta respostas, e o daemon avisa no log.
+- As interfaces precisam de `rp_filter` 0 ou 2. Com `rpf_mode = "loose"` na zona WAN, o Detona ajusta isso. Com `strict`, não altera o kernel, e o daemon avisa no log se o valor for 1.
 - Só funciona com o daemon rodando: um `apply` local avisa que `[routing]` e `[qos]` não terão efeito.
 - `gateway_ip` é obrigatório, portanto PPPoE e gateway obtido por DHCP variável não são suportados.
 - `src_cidr` e `dst_port` são os únicos critérios das regras. `dst_port` vale para TCP e UDP.

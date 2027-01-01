@@ -59,7 +59,8 @@ done
 ip -n isp2 addr add fd00:2::9/64 dev eth0 nodad
 ip -n isp2 addr add 10.2.0.7/24 dev eth0
 ip route add default via 10.1.0.2
-sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2
+# O pior ponto de partida: o Detona precisa ligar o encaminhamento e afrouxar o filtro na WAN.
+sysctl -qw net.ipv4.ip_forward=0 net.ipv4.conf.all.rp_filter=1
 
 cat > "${T}/server.py" <<'P'
 import selectors, socket, sys
@@ -136,6 +137,7 @@ members = ["w0"]
 [[zones]]
 name = "WAN"
 members = ["w1", "w2"]
+rpf_mode = "loose"
 block_bogons = false
 [[zones]]
 name = "VPN"
