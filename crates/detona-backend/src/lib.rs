@@ -4,6 +4,7 @@ pub mod dry_run;
 mod nft_edge;
 mod nft_policy;
 pub mod nftables;
+mod sysctl;
 
 use detona_core::{ConfigError, FirewallConfig, RoutingConfig, WanSelection};
 use ipnet::IpNet;

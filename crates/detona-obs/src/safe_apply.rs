@@ -174,14 +174,14 @@ impl SafeApplyController {
     pub fn start(&self, initial_toml: &str) -> Result<Startup, ObsError> {
         let revisions = &self.inner.revisions;
         let Some(confirmed) = revisions.confirmed()? else {
-            self.apply(initial_toml, "startup", None)?;
+            log_warnings(&self.apply(initial_toml, "startup", None)?.report);
             return Ok(Startup::Initial);
         };
         let _phase = self.inner.lock_phase();
         let _lock = revisions.try_lock()?;
         let content = revisions.load_content(&confirmed.id)?;
         let config = FirewallConfig::from_toml_str(&content)?;
-        self.inner.backend().apply(&config)?;
+        log_warnings(&self.inner.backend().apply(&config)?);
         self.inner.set_active(Some(config));
         let interrupted = revisions.pending()?;
         if let Some(id) = &interrupted {
@@ -525,7 +525,7 @@ impl Inner {
         let target = self.rollback_target()?;
         match &target {
             Some(config) => {
-                self.backend().apply(config)?;
+                log_warnings(&self.backend().apply(config)?);
             }
             None => self.backend().teardown()?,
         }
@@ -549,6 +549,13 @@ impl Inner {
             audit.pop_front();
         }
         audit.push_back(event);
+    }
+}
+
+/// Startup and rollback have no caller to show warnings to, so they go to the service log.
+fn log_warnings(report: &ApplyReport) {
+    for warning in &report.warnings {
+        eprintln!("WARN: {warning}");
     }
 }
 

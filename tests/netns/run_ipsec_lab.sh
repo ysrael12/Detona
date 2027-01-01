@@ -48,7 +48,7 @@ for s in a b; do
   ip -n "lan$s" addr add "10.$i.0.2/24" dev eth0
   ip -n "lan$s" link set eth0 up
   ip -n "lan$s" route add default via "10.$i.0.1"
-  ip netns exec "gw$s" sysctl -qw net.ipv4.ip_forward=1
+  ip netns exec "gw$s" sysctl -qw net.ipv4.ip_forward=0
   i=$((i + 1))
 done
 

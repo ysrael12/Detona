@@ -69,7 +69,7 @@ ip -n detona_gw link set eth_lan up
 ip -n detona_gw link set eth_dmz up
 ip -n detona_gw link set eth_wan up
 
-ip netns exec detona_gw sysctl -q -w net.ipv4.ip_forward=1
+ip netns exec detona_gw sysctl -q -w net.ipv4.ip_forward=0
 
 echo "[2/5] Criando tabela externa dummy (valida isolamento ADR-0002)..."
 ip netns exec detona_gw nft add table inet external_app

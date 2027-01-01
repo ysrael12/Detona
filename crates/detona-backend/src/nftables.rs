@@ -1,11 +1,14 @@
 //! Atomic `nftables` compiler and backend isolated inside `table inet detona` (Spec 06 / ADR-0002).
 
-use crate::nft_edge::{WAN_CHAIN, wan_lines, write_dos, write_qos, write_routing};
+use crate::nft_edge::{
+    FAMILIES, SET_SIZE, WAN_CHAIN, wan_lines, write_dos, write_qos, write_routing,
+};
 use crate::nft_policy::{LoweredPolicy, verdict_lines};
+use crate::sysctl::Sysctls;
 use crate::{ApplyReport, BackendError, CounterSnapshot, EnforcementBackend};
 use detona_core::{
     Action, CompiledObjects, Direction, FirewallConfig, GatewayHealth, NatRule, OpenVpnProtocol,
-    Protocol, RoutingConfig, TunnelRole, UiBindPolicy, WanSelection, ZoneName,
+    Protocol, RoutingConfig, RpfMode, TunnelRole, UiBindPolicy, WanSelection, ZoneName,
 };
 use ipnet::IpNet;
 use std::collections::HashMap;
@@ -19,6 +22,10 @@ const TABLE_NAME: &str = "detona";
 pub(crate) const NFLOG_GROUP: u16 = 10;
 const ESTABLISHED: &str =
     "ct state established,related counter accept comment \"detona:established\"";
+
+/// Neighbor discovery, without which IPv6 does not work at all. Routers never forward a hop limit
+/// of 255, so only hosts on the same link can send these.
+const NEIGHBOR_DISCOVERY: &str = "icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept comment \"detona:ndp\"";
 
 /// Named sets filled at runtime. [`NftablesBackend::apply`] carries their contents over.
 pub const DYNAMIC_SETS: [&str; 6] = [
@@ -159,6 +166,16 @@ impl NftablesCompiler {
             .ok();
         }
 
+        if config.conntrack.enabled {
+            for (_, kind, family) in FAMILIES {
+                writeln!(
+                    out,
+                    "    set ct_src_{family} {{ type {kind}; size {SET_SIZE}; flags dynamic; }}"
+                )
+                .ok();
+            }
+        }
+
         for policy in &policies {
             policy.write_chain(&mut out);
         }
@@ -180,6 +197,8 @@ impl NftablesCompiler {
         ] {
             writeln!(out, "        {matcher} @{set} counter log group {NFLOG_GROUP} prefix \"detona:threat \" drop").ok();
         }
+        // Link-local sources are bogons, yet neighbor discovery depends on them.
+        writeln!(out, "        {NEIGHBOR_DISCOVERY}").ok();
         for z in &bogon_zones {
             let set_name = zone_set_name(z);
             writeln!(
@@ -190,6 +209,19 @@ impl NftablesCompiler {
             writeln!(
                 out,
                 "        iifname @{set_name} ip6 saddr @bogons_v6 counter drop"
+            )
+            .ok();
+        }
+        for zone in &config.zones {
+            let route = match zone.rpf_mode {
+                RpfMode::Disabled => continue,
+                RpfMode::Strict => "fib saddr . iif oif missing",
+                RpfMode::Loose => "fib saddr oif missing",
+            };
+            let zset = zone_set_name(&zone.name);
+            writeln!(
+                out,
+                "        iifname @{zset} {route} counter drop comment \"detona:rpf={zset}\""
             )
             .ok();
         }
@@ -239,12 +271,11 @@ impl NftablesCompiler {
             }
         }
 
+        writeln!(out, "        {NEIGHBOR_DISCOVERY}").ok();
+
         // Spec 05 order: anti-lockout, floating rules, conntrack, then ordered policies
         write_policies(&mut out, &policies, Direction::Input, true);
-        if config.conntrack.enabled {
-            writeln!(out, "        {ESTABLISHED}").ok();
-            writeln!(out, "        ct state invalid counter drop").ok();
-        }
+        write_conntrack(&mut out, config);
 
         // Automatic WireGuard management tunnel ingress & Web UI access over VPN_MGMT (ADR-0007)
         for tunnel in &config.vpn.wireguard {
@@ -333,10 +364,7 @@ impl NftablesCompiler {
         )
         .ok();
         write_policies(&mut out, &policies, Direction::Forward, true);
-        if config.conntrack.enabled {
-            writeln!(out, "        {ESTABLISHED}").ok();
-            writeln!(out, "        ct state invalid counter drop").ok();
-        }
+        write_conntrack(&mut out, config);
         // Automatic TCP MSS Clamping for IPsec Site-to-Site tunnels to prevent fragmentation across WANs
         for ipsec in config
             .vpn
@@ -450,6 +478,27 @@ fn write_policies(
         .filter(|p| p.is_floating() == floating && p.applies_to(hook))
     {
         policy.write_lines(out);
+    }
+}
+
+/// Emits the stateful fast path and the `[conntrack]` limits on new sessions.
+fn write_conntrack(out: &mut String, config: &FirewallConfig) {
+    let ct = &config.conntrack;
+    if !ct.enabled {
+        return;
+    }
+    writeln!(out, "        {ESTABLISHED}").ok();
+    writeln!(out, "        ct state invalid counter drop").ok();
+    if ct.strict_tcp {
+        writeln!(out, "        ct state new tcp flags & (fin|syn|rst|ack) != syn counter drop comment \"detona:strict_tcp\"").ok();
+    }
+    for (ip, _, family) in FAMILIES {
+        writeln!(
+            out,
+            "        ct state new add @ct_src_{family} {{ {ip} saddr ct count over {} }} counter drop comment \"detona:max_per_src\"",
+            ct.max_sessions_per_src_ip
+        )
+        .ok();
     }
 }
 
@@ -660,6 +709,7 @@ pub struct NftablesBackend {
     nft_binary: String,
     /// Last gateway selection, valid only for the routing section it was computed from.
     wan: Option<(RoutingConfig, WanSelection)>,
+    sysctls: Sysctls,
 }
 
 impl Default for NftablesBackend {
@@ -680,6 +730,7 @@ impl NftablesBackend {
         Self {
             nft_binary,
             wan: None,
+            sysctls: Sysctls::default(),
         }
     }
 
@@ -751,7 +802,7 @@ impl EnforcementBackend for NftablesBackend {
 
     fn apply(&mut self, config: &FirewallConfig) -> Result<ApplyReport, BackendError> {
         let started = Instant::now();
-        let report = config.validate_with_warnings()?;
+        let mut report = config.validate_with_warnings()?;
         let mut script = match &self.wan {
             Some((routing, wan)) if *routing == config.routing => {
                 NftablesCompiler::render_with(config, wan)?
@@ -763,6 +814,8 @@ impl EnforcementBackend for NftablesBackend {
             script.push_str(&restore_dynamic_sets(&table));
         }
         self.run_nft_stdin(&["-f", "-"], &script)?;
+        // After the rules, so nothing is ever forwarded unfiltered.
+        report.warnings.extend(self.sysctls.apply(config));
 
         Ok(ApplyReport {
             backend: self.name().to_owned(),
@@ -840,6 +893,10 @@ impl EnforcementBackend for NftablesBackend {
     }
 
     fn teardown(&mut self) -> Result<(), BackendError> {
+        // Before the rules go away, for the same reason as in `apply`.
+        for warning in self.sysctls.restore() {
+            eprintln!("detona: {warning}");
+        }
         let script = format!("add table inet {TABLE_NAME}\ndelete table inet {TABLE_NAME}\n");
         self.run_nft_stdin(&["-f", "-"], &script)?;
         Ok(())
@@ -1055,6 +1112,8 @@ log = true
         assert!(script.contains("table inet detona {"));
         assert!(script.contains("set zone_WAN {"));
         assert!(script.contains("set bogons_v4 {"));
+        // Link-local neighbor discovery must be accepted before its sources are dropped as bogons
+        assert!(script.find("detona:ndp") < script.find("@bogons_v6 counter drop"));
         // NAT rules (prerouting DNAT + Hairpin + postrouting Masquerade + auto filter)
         assert!(script.contains("dnat ip to 10.20.0.10:8443"));
         assert!(script.contains("comment \"detona:nat_hairpin=2\""));
