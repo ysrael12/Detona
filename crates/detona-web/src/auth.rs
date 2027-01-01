@@ -370,7 +370,10 @@ impl Authenticator {
     /// # Errors
     /// Returns [`AuthError::Io`] on serialization or filesystem errors.
     pub fn save_users(path: &Path, users: &[AdminUserRecord]) -> Result<(), AuthError> {
-        let file = StoreFile { version: STORE_VERSION, users: users.to_vec() };
+        let file = StoreFile {
+            version: STORE_VERSION,
+            users: users.to_vec(),
+        };
         let json = serde_json::to_vec_pretty(&file).map_err(|e| AuthError::Io(e.to_string()))?;
         write_atomic(path, &json, 0o600)
             .map_err(|e| AuthError::Io(format!("{}: {e}", path.display())))
@@ -401,7 +404,9 @@ impl Authenticator {
     }
 
     fn persist(&self, users: &[AdminUserRecord]) -> Result<(), AuthError> {
-        self.store.as_deref().map_or(Ok(()), |path| Self::save_users(path, users))
+        self.store
+            .as_deref()
+            .map_or(Ok(()), |path| Self::save_users(path, users))
     }
 
     /// Runs `edit` on `username` and saves the result. On a failed save, memory is left unchanged.
@@ -454,7 +459,11 @@ impl Authenticator {
         password: &str,
         now_unix: u64,
     ) -> Result<LoginStep1Result, AuthError> {
-        let record = self.lock_users().iter().find(|u| u.username == username).cloned();
+        let record = self
+            .lock_users()
+            .iter()
+            .find(|u| u.username == username)
+            .cloned();
         let locked = record.as_ref().is_some_and(|r| r.is_locked(now_unix));
         let hash = match &record {
             Some(record) if !locked => record.password_argon2_hash.as_str(),
@@ -519,7 +528,11 @@ impl Authenticator {
             return Err(AuthError::InvalidChallenge);
         }
         let username = entry.username.as_str();
-        let Some(record) = self.lock_users().iter().find(|u| u.username == username).cloned()
+        let Some(record) = self
+            .lock_users()
+            .iter()
+            .find(|u| u.username == username)
+            .cloned()
         else {
             return Err(AuthError::InvalidCredentials);
         };
@@ -547,7 +560,10 @@ impl Authenticator {
         let normalized = cleaned.to_ascii_uppercase();
         let used = (normalized.len() == RECOVERY_CODE_LEN)
             .then(|| {
-                record.recovery_code_hashes.iter().find(|hash| verify_argon2id(hash, &normalized))
+                record
+                    .recovery_code_hashes
+                    .iter()
+                    .find(|hash| verify_argon2id(hash, &normalized))
             })
             .flatten();
         let Some(used) = used else {
@@ -583,7 +599,8 @@ impl Authenticator {
     /// Drops expired MFA challenges and sessions, which are otherwise only removed when used.
     pub fn sweep_expired(&self, now_unix: u64) {
         self.challenges.retain(|_, c| now_unix <= c.expires_at);
-        self.sessions.retain(|_, s| !self.is_session_expired(s, now_unix));
+        self.sessions
+            .retain(|_, s| !self.is_session_expired(s, now_unix));
     }
 
     fn is_session_expired(&self, entry: &SessionEntry, now_unix: u64) -> bool {
@@ -600,11 +617,7 @@ impl Authenticator {
 
     /// Validates an active session cookie token and returns full RBAC [`SessionInfo`].
     #[must_use]
-    pub fn validate_session_info(
-        &self,
-        session_token: &str,
-        now_unix: u64,
-    ) -> Option<SessionInfo> {
+    pub fn validate_session_info(&self, session_token: &str, now_unix: u64) -> Option<SessionInfo> {
         let mut entry = self.sessions.get_mut(session_token)?;
         if self.is_session_expired(&entry, now_unix) {
             drop(entry);
@@ -762,22 +775,38 @@ mod tests {
             Authenticator::enroll_admin("netadmin", "Sup3rStr0ng!Pass", "Detona Firewall", now)
                 .unwrap();
         assert_eq!(enrolled.recovery_codes_plain.len(), 8);
-        assert!(enrolled.otpauth_uri.starts_with("otpauth://totp/Detona%20Firewall:netadmin"));
+        assert!(
+            enrolled
+                .otpauth_uri
+                .starts_with("otpauth://totp/Detona%20Firewall:netadmin")
+        );
 
-        let auth = Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, Some(enrolled.record.clone()));
+        let auth = Authenticator::new(
+            AuthPolicyConfig::default(),
+            900,
+            28_800,
+            Some(enrolled.record.clone()),
+        );
 
         // Step 1 valid password -> MFA challenge
-        let step1 = auth.login_step1("netadmin", "Sup3rStr0ng!Pass", now).unwrap();
+        let step1 = auth
+            .login_step1("netadmin", "Sup3rStr0ng!Pass", now)
+            .unwrap();
         assert!(step1.mfa_required);
         let challenge1 = step1.mfa_challenge_token.unwrap();
 
         // Step 2 valid TOTP -> session granted
         let code = generate_totp_code(&enrolled.record.totp_secret_base32, now).unwrap();
         let grant = auth.verify_mfa(&challenge1, &code, now).unwrap();
-        assert!(auth.validate_session(&grant.session_token, now + 10).is_some());
+        assert!(
+            auth.validate_session(&grant.session_token, now + 10)
+                .is_some()
+        );
 
         // Replaying the EXACT same TOTP code in the same 30s window must fail (TotpReplay)
-        let step1_b = auth.login_step1("netadmin", "Sup3rStr0ng!Pass", now + 1).unwrap();
+        let step1_b = auth
+            .login_step1("netadmin", "Sup3rStr0ng!Pass", now + 1)
+            .unwrap();
         let challenge2 = step1_b.mfa_challenge_token.unwrap();
         assert_eq!(
             auth.verify_mfa(&challenge2, &code, now + 1).unwrap_err(),
@@ -821,22 +850,38 @@ mod tests {
     const PASSWORD: &str = "Sup3rStr0ng!Pass";
 
     fn challenge(auth: &Authenticator, now: u64) -> String {
-        auth.login_step1("admin", PASSWORD, now).unwrap().mfa_challenge_token.unwrap()
+        auth.login_step1("admin", PASSWORD, now)
+            .unwrap()
+            .mfa_challenge_token
+            .unwrap()
     }
 
     #[test]
     fn wrong_mfa_codes_lock_the_account_even_with_the_right_password() {
         let now = 1_798_640_000;
         let user = Authenticator::enroll_admin("admin", PASSWORD, "Detona", now).unwrap();
-        let auth =
-            Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, Some(user.record.clone()));
+        let auth = Authenticator::new(
+            AuthPolicyConfig::default(),
+            900,
+            28_800,
+            Some(user.record.clone()),
+        );
         for attempt in 1..=5 {
             let token = challenge(&auth, now);
-            let expected =
-                if attempt < 5 { AuthError::InvalidCredentials } else { AuthError::LockedOut };
-            assert_eq!(auth.verify_mfa(&token, "not-a-code", now).unwrap_err(), expected);
+            let expected = if attempt < 5 {
+                AuthError::InvalidCredentials
+            } else {
+                AuthError::LockedOut
+            };
+            assert_eq!(
+                auth.verify_mfa(&token, "not-a-code", now).unwrap_err(),
+                expected
+            );
         }
-        assert_eq!(auth.login_step1("admin", PASSWORD, now).unwrap_err(), AuthError::LockedOut);
+        assert_eq!(
+            auth.login_step1("admin", PASSWORD, now).unwrap_err(),
+            AuthError::LockedOut
+        );
         assert!(auth.login_step1("admin", PASSWORD, now + 601).is_ok());
     }
 
@@ -871,17 +916,27 @@ mod tests {
         auth.verify_mfa(&challenge(&auth, now), &totp, now).unwrap();
 
         let auth = open();
-        let reused = auth.verify_mfa(&challenge(&auth, now), &code, now).unwrap_err();
+        let reused = auth
+            .verify_mfa(&challenge(&auth, now), &code, now)
+            .unwrap_err();
         assert_eq!(reused, AuthError::InvalidCredentials);
-        let replayed = auth.verify_mfa(&challenge(&auth, now), &totp, now).unwrap_err();
+        let replayed = auth
+            .verify_mfa(&challenge(&auth, now), &totp, now)
+            .unwrap_err();
         assert_eq!(replayed, AuthError::TotpReplay);
         for _ in 0..4 {
             let _ = auth.login_step1("admin", "wrong", now);
         }
-        assert_eq!(open().login_step1("admin", PASSWORD, now).unwrap_err(), AuthError::LockedOut);
+        assert_eq!(
+            open().login_step1("admin", PASSWORD, now).unwrap_err(),
+            AuthError::LockedOut
+        );
 
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -889,12 +944,19 @@ mod tests {
     fn login_fails_closed_when_a_used_code_cannot_be_saved() {
         let now = 1_798_640_000;
         let user = Authenticator::enroll_admin("admin", PASSWORD, "Detona", now).unwrap();
-        let mut auth =
-            Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, Some(user.record.clone()));
+        let mut auth = Authenticator::new(
+            AuthPolicyConfig::default(),
+            900,
+            28_800,
+            Some(user.record.clone()),
+        );
         auth.store = Some(PathBuf::from("/proc/detona-cannot-write/auth.db"));
         let totp = generate_totp_code(&user.record.totp_secret_base32, now).unwrap();
         let token = challenge(&auth, now);
-        assert!(matches!(auth.verify_mfa(&token, &totp, now), Err(AuthError::Io(_))));
+        assert!(matches!(
+            auth.verify_mfa(&token, &totp, now),
+            Err(AuthError::Io(_))
+        ));
         assert!(auth.sessions.is_empty());
     }
 
@@ -902,8 +964,7 @@ mod tests {
     fn sweep_removes_expired_sessions_and_challenges() {
         let now = 1_798_640_000;
         let user = Authenticator::enroll_admin("admin", PASSWORD, "Detona", now).unwrap();
-        let auth =
-            Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, Some(user.record));
+        let auth = Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, Some(user.record));
         challenge(&auth, now);
         auth.issue_session("admin".to_owned(), UserRole::Admin, now);
         auth.sweep_expired(now + 100);

@@ -38,7 +38,7 @@ fn stage(id: &str, height: usize, title: &str, desc: &str, body: &str) -> String
 
 /// Renders the perimeter path using the zones, uplinks, and tunnels present in `cfg`.
 #[must_use]
-pub fn render_edge_architecture_svg(cfg: &FirewallConfig, feed_count: usize) -> String {
+pub fn render_edge_architecture_svg(cfg: &FirewallConfig) -> String {
     let is_wan = |name: &str| name.to_ascii_uppercase().contains("WAN");
     let uplinks = cfg
         .zones
@@ -52,7 +52,11 @@ pub fn render_edge_architecture_svg(cfg: &FirewallConfig, feed_count: usize) -> 
         .iter()
         .filter(|z| !is_wan(z.name.as_str()))
         .collect();
-    let backup_wan = cfg.vpn.ipsec.iter().find_map(|t| t.backup_wan_iface.as_deref());
+    let backup_wan = cfg
+        .vpn
+        .ipsec
+        .iter()
+        .find_map(|t| t.backup_wan_iface.as_deref());
 
     let mut body = svg_link("M208 74C290 74 290 124 372 124", "slate", false);
     body.push_str(&svg_link("M208 222C290 222 290 172 372 172", "wg", false));
@@ -71,7 +75,11 @@ pub fn render_edge_architecture_svg(cfg: &FirewallConfig, feed_count: usize) -> 
         "slate",
         [
             "WAN uplinks",
-            if uplinks.is_empty() { "No WAN zone" } else { &uplinks },
+            if uplinks.is_empty() {
+                "No WAN zone"
+            } else {
+                &uplinks
+            },
             "",
         ],
     ));
@@ -89,9 +97,9 @@ pub fn render_edge_architecture_svg(cfg: &FirewallConfig, feed_count: usize) -> 
     ));
 
     let steps = [
-        format!("1. DoS checks and {feed_count} feeds"),
+        "1. Threat feed sets".to_owned(),
         format!("2. Conntrack and {} policies", cfg.policies.len()),
-        format!("3. DPI and {} NAT rules", cfg.nat.len()),
+        format!("3. {} NAT rules", cfg.nat.len()),
     ];
     body.push_str(r#"<g transform="translate(372 50)"><rect class="art-core" width="216" height="196" rx="10"/><text class="art-core-title" x="108" y="34" text-anchor="middle">table inet detona</text>"#);
     for (idx, step) in steps.iter().enumerate() {
@@ -134,7 +142,11 @@ pub fn render_edge_architecture_svg(cfg: &FirewallConfig, feed_count: usize) -> 
                 tone,
                 [
                     &format!("Zone {}", zone.name),
-                    if members.is_empty() { "No interfaces" } else { &members },
+                    if members.is_empty() {
+                        "No interfaces"
+                    } else {
+                        &members
+                    },
                     &format!("Intra-zone {}", zone.intra_zone_action),
                 ],
             ));
@@ -187,16 +199,9 @@ pub fn render_vpn_tunnel_schematic_svg(graph: &VpnTopologyGraph) -> String {
             edge.tone(),
             edge.is_backup,
         ));
-        let state = if edge.illustrative {
-            "SAMPLE, not configured"
-        } else if edge.is_backup {
-            "BACKUP"
-        } else {
-            "PRIMARY"
-        };
+        let state = if edge.is_backup { "BACKUP" } else { "PRIMARY" };
         body.push_str(&format!(
-            r#"<g{sample}><rect class="art-box stroke-{tone}" x="430" y="{box_y}" width="506" height="40" rx="6"/><text class="art-title" x="446" y="{text_y}">{label}</text><text class="art-muted" x="920" y="{text_y}" text-anchor="end">{proto} · {state}</text></g>"#,
-            sample = if edge.illustrative { r#" data-sample="true""# } else { "" },
+            r#"<g><rect class="art-box stroke-{tone}" x="430" y="{box_y}" width="506" height="40" rx="6"/><text class="art-title" x="446" y="{text_y}">{label}</text><text class="art-muted" x="920" y="{text_y}" text-anchor="end">{proto} · {state}</text></g>"#,
             tone = edge.tone(),
             box_y = y - 20,
             text_y = y + 5,
@@ -228,7 +233,7 @@ pub fn render_vpn_tunnel_schematic_svg(graph: &VpnTopologyGraph) -> String {
         "tunnels",
         height,
         "VPN tunnel paths",
-        "Solid lines are primary paths. Dashed lines are backup or sample paths. The links table lists the same data.",
+        "Solid lines are primary paths. Dashed lines are backup paths. The links table lists the same data.",
         &body,
     ) + &more
 }
@@ -245,15 +250,14 @@ mod tests {
         .unwrap();
         let svg = render_vpn_tunnel_schematic_svg(&VpnTopologyGraph::from_config(&cfg));
         assert!(svg.contains("matriz-filial-sp"));
-        assert!(svg.contains("OpenVPN"));
         assert!(!svg.contains("Zone link"));
-        assert!(render_edge_architecture_svg(&cfg, 0).contains("BACKUP eth1"));
+        assert!(render_edge_architecture_svg(&cfg).contains("BACKUP eth1"));
     }
 
     #[test]
     fn empty_configuration_still_renders() {
         let mut cfg = FirewallConfig::built_in_example();
         cfg.zones.clear();
-        assert!(render_edge_architecture_svg(&cfg, 0).contains("No WAN zone"));
+        assert!(render_edge_architecture_svg(&cfg).contains("No WAN zone"));
     }
 }

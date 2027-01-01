@@ -5,14 +5,19 @@ use crate::components::icons::icon;
 use crate::components::{
     FieldError, badge, esc, render_empty_state, render_error_banner, status_badge,
 };
-use crate::policy_draft::{CONFIRM_WINDOW_SECS, DraftStatus};
-use detona_core::{Action, MatchList, PolicyRule};
+use crate::policy_draft::{CONFIRM_WINDOW, DraftStatus};
+use detona_core::{Action, Direction, MatchList, PolicyRule, SecurityZoneConfig};
 
 /// Submitted (or default) values of the policy creation form plus any validation errors.
 #[derive(Debug, Clone, Default)]
 pub struct PolicyFormView {
     pub id: String,
     pub name: String,
+    /// `input`, `forward`, `output`, `any`, or empty while not chosen.
+    pub direction: String,
+    /// Zone name, `any`, or empty while not chosen.
+    pub src_zone: String,
+    pub dst_zone: String,
     pub protocol: String,
     pub dst_port: String,
     pub action: String,
@@ -28,7 +33,6 @@ impl PolicyFormView {
         Self {
             id: next.min(65_000).to_string(),
             protocol: "tcp".to_owned(),
-            action: "accept".to_owned(),
             log: true,
             ..Self::default()
         }
@@ -73,6 +77,9 @@ fn describe_service(rule: &PolicyRule) -> String {
             format!("{}-{}", p.start(), p.end())
         }
     });
+    if let Some(from) = rule.origin_port {
+        parts.push(format!("from port {}-{}", from.start(), from.end()));
+    }
     match (rule.protocol, port) {
         (Some(proto), Some(port)) => parts.push(format!("{proto}/{port}")),
         (Some(proto), None) => parts.push(proto.to_string()),
@@ -98,6 +105,16 @@ fn describe_endpoint(zone: Option<String>, addr: &MatchList<String>, ip: Option<
     }
 }
 
+/// Names where the rule applies: traffic to, through, or from the firewall.
+const fn describe_direction(rule: &PolicyRule) -> &'static str {
+    match rule.direction {
+        Some(Direction::Input) => "To firewall",
+        Some(Direction::Forward) => "Through",
+        Some(Direction::Output) => "From firewall",
+        None => "Any",
+    }
+}
+
 /// Renders a single policy table row (`<tr>`).
 #[must_use]
 pub fn render_policy_row(rule: &PolicyRule, role: UserRole) -> String {
@@ -113,7 +130,7 @@ pub fn render_policy_row(rule: &PolicyRule, role: UserRole) -> String {
         format!(
             r##"<div class="btn-group">
   <button type="button" class="btn btn-secondary" id="policy-toggle-{id}" aria-label="{toggle} rule {id}, {name}" hx-post="/ui/policies/{id}/toggle" hx-target="#policies-table" hx-swap="outerHTML">{toggle}</button>
-  <button type="button" class="btn btn-danger" aria-label="Delete rule {id}, {name}" hx-delete="/ui/policies/{id}" hx-target="#policies-table" hx-swap="outerHTML" hx-confirm="Delete rule {id} ({name})? You can still discard the change before confirming it.">Delete</button>
+  <button type="button" class="btn btn-danger" aria-label="Delete rule {id}, {name}" hx-delete="/ui/policies/{id}" hx-target="#policies-table" hx-swap="outerHTML" hx-confirm="Delete rule {id} ({name})? Nothing changes on the firewall until you apply.">Delete</button>
 </div>"##
         )
     } else {
@@ -123,7 +140,8 @@ pub fn render_policy_row(rule: &PolicyRule, role: UserRole) -> String {
     format!(
         r#"<tr id="policy-row-{id}" tabindex="-1">
   <td class="num">{id}</td>
-  <th scope="row">{name}</th>
+  <th scope="row">{name}{notes}</th>
+  <td>{direction}</td>
   <td>{from}</td>
   <td>{to}</td>
   <td><code>{service}</code></td>
@@ -132,6 +150,16 @@ pub fn render_policy_row(rule: &PolicyRule, role: UserRole) -> String {
   <td>{status}</td>
   <td>{controls}</td>
 </tr>"#,
+        notes = [
+            rule.floating.then(|| "Evaluated first".to_owned()),
+            rule.schedule.as_ref().map(|s| format!("Schedule {s}")),
+            rule.interface.as_ref().map(|i| format!("Interface {i}")),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|note| format!(r#"<br /><span class="muted">{}</span>"#, esc(&note)))
+        .collect::<String>(),
+        direction = describe_direction(rule),
         from = esc(&describe_endpoint(
             rule.src_zone.as_ref().map(ToString::to_string),
             &rule.src_addr,
@@ -154,7 +182,11 @@ pub fn render_policy_row(rule: &PolicyRule, role: UserRole) -> String {
 }
 
 fn oob(enabled: bool) -> &'static str {
-    if enabled { r#" hx-swap-oob="true""# } else { "" }
+    if enabled {
+        r#" hx-swap-oob="true""#
+    } else {
+        ""
+    }
 }
 
 /// Renders the `#policies-table` card, or its empty state.
@@ -171,10 +203,13 @@ pub fn render_policies_table(policies: &[PolicyRule], role: UserRole, as_oob: bo
         };
         render_empty_state("policies", "No policies configured", body, action)
     } else {
-        let rows: String = policies.iter().map(|r| render_policy_row(r, role)).collect();
+        let rows: String = policies
+            .iter()
+            .map(|r| render_policy_row(r, role))
+            .collect();
         format!(
             r#"<div class="table-wrap" role="region" aria-label="Policies table" tabindex="0"><table>
-<thead><tr><th scope="col" class="num">ID</th><th scope="col">Name</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Service</th><th scope="col">Action</th><th scope="col">Log</th><th scope="col">State</th><th scope="col">Controls</th></tr></thead>
+<thead><tr><th scope="col" class="num">ID</th><th scope="col">Name</th><th scope="col">Direction</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Service</th><th scope="col">Action</th><th scope="col">Log</th><th scope="col">State</th><th scope="col">Controls</th></tr></thead>
 <tbody>{rows}</tbody></table></div>"#
         )
     };
@@ -185,61 +220,110 @@ pub fn render_policies_table(policies: &[PolicyRule], role: UserRole, as_oob: bo
     )
 }
 
-/// Renders the uncommitted-change bar and, while confirming, its countdown `<dialog>`.
+/// Everything the unapplied-changes bar needs to describe the draft.
+#[derive(Debug, Clone)]
+pub struct PendingView {
+    pub status: DraftStatus,
+    pub role: UserRole,
+    /// Line diff between the active and the edited rules.
+    pub diff: String,
+    /// Problems in the edited rules that do not prevent applying them.
+    pub warnings: Vec<String>,
+    /// The active rules changed elsewhere after editing began.
+    pub stale: bool,
+    /// No kernel is behind this console.
+    pub simulation: bool,
+}
+
+impl PendingView {
+    fn review(&self) -> String {
+        let warnings: String = self
+            .warnings
+            .iter()
+            .map(|w| format!("<li>{}</li>", esc(w)))
+            .collect();
+        let warnings = if warnings.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<ul class="pending-warnings">{warnings}</ul>"#)
+        };
+        format!(
+            r#"{warnings}<details class="pending-diff"><summary>Review changes</summary><pre class="code-box">{}</pre></details>"#,
+            esc(&self.diff)
+        )
+    }
+}
+
+/// Renders the unapplied-changes bar and, while confirming, its countdown `<dialog>`.
 #[must_use]
-pub fn render_pending_bar(
-    status: DraftStatus,
-    role: UserRole,
-    open_dialog: bool,
-    as_oob: bool,
-) -> String {
+pub fn render_pending_bar(view: &PendingView, open_dialog: bool, as_oob: bool) -> String {
     let swap = r##"hx-target="#workspace" hx-swap="innerHTML""##;
-    let can_write = role.can_write_policy();
-    let inner = match status {
+    let can_write = view.role.can_write_policy();
+    let bar = |body: String| format!(r#"<div class="pending-bar">{}{body}</div>"#, icon("warn"));
+    let inner = match view.status {
         DraftStatus::Clean => String::new(),
-        DraftStatus::Dirty => {
+        DraftStatus::Dirty { changes } => {
+            let apply = if view.stale {
+                String::new()
+            } else {
+                format!(
+                    r##"<button type="button" class="btn btn-primary" hx-post="/ui/policies/safe-apply" hx-target="#policy-pending" hx-swap="outerHTML" hx-disabled-elt="this">Apply ({}s to confirm)</button>"##,
+                    CONFIRM_WINDOW.as_secs()
+                )
+            };
             let controls = if can_write {
                 format!(
-                    r##"<div class="btn-group"><button type="button" class="btn btn-secondary" hx-post="/ui/policies/revert" {swap}>Discard changes</button><button type="button" class="btn btn-primary" hx-post="/ui/policies/safe-apply" hx-target="#policy-pending" hx-swap="outerHTML">Safe Apply ({CONFIRM_WINDOW_SECS}s)</button></div>"##
+                    r##"<div class="btn-group"><button type="button" class="btn btn-secondary" hx-post="/ui/policies/discard" {swap}>Discard</button>{apply}</div>"##
                 )
             } else {
                 String::new()
             };
-            format!(
-                r#"<div class="pending-bar">{}<p><strong>Uncommitted Changes</strong> Review the rules, then use Safe Apply to keep them.</p>{controls}</div>"#,
-                icon("warn")
-            )
+            let advice = if view.stale {
+                "The active rules changed after you started editing. Discard this draft and start again."
+            } else {
+                "The firewall still enforces the previous rules."
+            };
+            bar(format!(
+                r#"<p><strong>{changes} unapplied change{s}</strong> {advice}</p>{controls}{review}"#,
+                s = if changes == 1 { "" } else { "s" },
+                review = view.review(),
+            ))
         }
         DraftStatus::Confirming { seconds_left } => {
             let countdown = format!(
                 r#"<span class="num" role="timer" data-countdown="{seconds_left}">{seconds_left}</span>"#
             );
+            let effect = if view.simulation {
+                "Simulation: nothing is applied to the kernel."
+            } else {
+                "The new rules are active now. Check that you can still reach what you need."
+            };
             let controls = if can_write {
                 format!(
                     r#"<button type="button" class="btn btn-primary" data-open-dialog="safe-apply-dialog" aria-haspopup="dialog">Review and confirm</button>
-</div><dialog id="safe-apply-dialog" class="modal" aria-labelledby="safe-apply-title" aria-describedby="safe-apply-desc"{autoopen}>
+<dialog id="safe-apply-dialog" class="modal" aria-labelledby="safe-apply-title" aria-describedby="safe-apply-desc"{autoopen}>
   <h2 id="safe-apply-title">Keep these policy changes?</h2>
   <p class="countdown">{countdown} seconds left</p>
-  <p id="safe-apply-desc">Without confirmation, the previous rules return automatically. Changes stay in this console's memory: they are not written to <code>detona.toml</code> or loaded into nftables.</p>
-  <div class="btn-group"><button type="button" class="btn btn-secondary" hx-post="/ui/policies/revert" {swap}>Revert now</button><button type="button" class="btn btn-primary" hx-post="/ui/policies/confirm" {swap}>Confirm changes</button></div>
+  <p id="safe-apply-desc">{effect} Without confirmation, the previous rules return automatically.</p>
+  <div class="btn-group"><button type="button" class="btn btn-secondary" hx-post="/ui/policies/revert" {swap}>Revert now</button><button type="button" class="btn btn-primary" hx-post="/ui/policies/confirm" {swap}>Keep changes</button></div>
 </dialog>"#,
                     autoopen = if open_dialog { " data-autoopen" } else { "" },
                 )
             } else {
-                "</div>".to_owned()
+                String::new()
             };
-            format!(
-                r#"<div class="pending-bar">{}<p><strong>Confirmation pending</strong> Changes revert in {countdown} seconds.</p>{controls}"#,
-                icon("warn")
-            )
+            bar(format!(
+                r#"<p><strong>Confirmation pending</strong> Changes revert in {countdown} seconds.</p>{controls}"#
+            ))
         }
+        DraftStatus::RollingBack => bar(format!(
+            r##"<p role="alert"><strong>Restoring the previous rules</strong> The unconfirmed rules stay active until this succeeds.</p><button type="button" class="btn btn-secondary" hx-get="/ui/policies" {swap}>Check again</button>"##
+        )),
     };
-    format!(
-        r#"<div id="policy-pending"{}>{inner}</div>"#,
-        oob(as_oob)
-    )
+    format!(r#"<div id="policy-pending"{}>{inner}</div>"#, oob(as_oob))
 }
 
+/// Renders options from trusted labels and zone names, which only allow safe characters.
 fn select_options(options: &[(&str, &str)], selected: &str) -> String {
     options
         .iter()
@@ -254,14 +338,24 @@ fn select_options(options: &[(&str, &str)], selected: &str) -> String {
 
 /// Renders the Admin policy creation form, preserving input and linking validation errors.
 #[must_use]
-pub fn render_policy_form(view: &PolicyFormView) -> String {
+pub fn render_policy_form(view: &PolicyFormView, zones: &[SecurityZoneConfig]) -> String {
     let banner = if view.errors.is_empty() {
         String::new()
     } else {
-        render_error_banner("policy-form-error", "The rule was not added", &view.errors, None)
+        render_error_banner(
+            "policy-form-error",
+            "The rule was not added",
+            &view.errors,
+            None,
+        )
     };
     let (id_attr, id_err) = view.error_markup("policy-id");
     let (name_attr, name_err) = view.error_markup("policy-name");
+    let (dir_attr, dir_err) = view.error_markup("policy-direction");
+    let (src_attr, src_err) = view.error_markup("policy-src-zone");
+    let (dst_attr, dst_err) = view.error_markup("policy-dst-zone");
+    let mut zone_options = vec![("", "Choose"), ("any", "Any zone")];
+    zone_options.extend(zones.iter().map(|z| (z.name.as_str(), z.name.as_str())));
     let (proto_attr, proto_err) = view.error_markup("policy-protocol");
     let (port_attr, port_err) = view.error_markup("policy-port");
     let (action_attr, action_err) = view.error_markup("policy-action");
@@ -273,9 +367,12 @@ pub fn render_policy_form(view: &PolicyFormView) -> String {
   <form class="form-grid" hx-post="/ui/policies" hx-target="#policy-form-card" hx-swap="outerHTML" hx-disabled-elt="find button">
     <div class="field"><label for="policy-id">Rule ID</label><input id="policy-id" name="id" type="number" min="1" max="65000" value="{id}" required{id_attr} />{id_err}</div>
     <div class="field field-wide"><label for="policy-name">Name</label><input id="policy-name" name="name" type="text" maxlength="120" value="{name}" required{name_attr} />{name_err}</div>
+    <div class="field"><label for="policy-direction">Direction</label><select id="policy-direction" name="direction" required{dir_attr}>{directions}</select>{dir_err}</div>
+    <div class="field"><label for="policy-src-zone">Source zone</label><select id="policy-src-zone" name="src_zone" required{src_attr}>{src_zones}</select>{src_err}</div>
+    <div class="field"><label for="policy-dst-zone">Destination zone</label><select id="policy-dst-zone" name="dst_zone" required{dst_attr}>{dst_zones}</select><p class="muted">Use Any zone for traffic to the firewall itself.</p>{dst_err}</div>
     <div class="field"><label for="policy-protocol">Protocol</label><select id="policy-protocol" name="protocol"{proto_attr}>{protocols}</select>{proto_err}</div>
-    <div class="field"><label for="policy-port">Destination port</label><input id="policy-port" name="dst_port" type="number" min="1" max="65535" value="{port}"{port_attr} /><p class="muted">Leave empty for any port.</p>{port_err}</div>
-    <div class="field"><label for="policy-action">Action</label><select id="policy-action" name="action"{action_attr}>{actions}</select>{action_err}</div>
+    <div class="field"><label for="policy-port">Destination port</label><input id="policy-port" name="dst_port" type="text" inputmode="numeric" autocomplete="off" pattern="[0-9]+(-[0-9]+)?" value="{port}"{port_attr} /><p class="muted">One port or a range such as 443-444. Leave empty for any port.</p>{port_err}</div>
+    <div class="field"><label for="policy-action">Action</label><select id="policy-action" name="action" required{action_attr}>{actions}</select>{action_err}</div>
     <div class="form-actions"><button type="submit" class="btn btn-primary">Add rule</button>
       <label class="checkbox-inline"><input name="log" type="checkbox" value="true"{log} /> Log matches</label></div>
   </form>
@@ -283,39 +380,66 @@ pub fn render_policy_form(view: &PolicyFormView) -> String {
         id = esc(&view.id),
         name = esc(&view.name),
         port = esc(&view.dst_port),
+        directions = select_options(
+            &[
+                ("", "Choose"),
+                ("forward", "Through the firewall"),
+                ("input", "To the firewall"),
+                ("output", "From the firewall"),
+                ("any", "Any direction"),
+            ],
+            &view.direction
+        ),
+        src_zones = select_options(&zone_options, &view.src_zone),
+        dst_zones = select_options(&zone_options, &view.dst_zone),
         protocols = select_options(
-            &[("tcp", "TCP"), ("udp", "UDP"), ("icmp", "ICMP"), ("any", "Any")],
+            &[
+                ("tcp", "TCP"),
+                ("udp", "UDP"),
+                ("icmp", "ICMP"),
+                ("any", "Any")
+            ],
             &view.protocol
         ),
         actions = select_options(
-            &[("accept", "Accept"), ("drop", "Drop"), ("reject", "Reject")],
+            &[
+                ("", "Choose"),
+                ("accept", "Accept"),
+                ("drop", "Drop"),
+                ("reject", "Reject")
+            ],
             &view.action
         ),
         log = if view.log { " checked" } else { "" },
     )
 }
 
-/// Renders the complete Policies panel including the Admin creation form.
+/// Renders the complete Policies panel, showing the edited rules when there is a draft.
 #[must_use]
 pub fn render_policies_panel(
-    policies: &[PolicyRule],
-    role: UserRole,
-    status: DraftStatus,
+    rules: &[PolicyRule],
+    zones: &[SecurityZoneConfig],
+    pending: &PendingView,
 ) -> String {
-    let form = if role.can_write_policy() {
-        render_policy_form(&PolicyFormView::blank(policies))
+    let form = if pending.role.can_write_policy() {
+        render_policy_form(&PolicyFormView::blank(rules), zones)
     } else {
         r#"<p class="notice">Your role can view policies but not change them.</p>"#.to_owned()
     };
+    let intro = if pending.simulation {
+        "Simulation: nothing is applied to the kernel."
+    } else {
+        "Edits stay in a draft until you apply and confirm them."
+    };
     format!(
         r#"<section class="panel-stack" data-view="policies">
-  <div class="page-head"><div><h1>Policies</h1><p class="muted">Edits here stay in this console's memory. They are not written to <code>detona.toml</code> or loaded into nftables.</p></div></div>
-  {pending}
+  <div class="page-head"><div><h1>Policies</h1><p class="muted">{intro}</p></div></div>
+  {bar}
   {table}
   {form}
 </section>"#,
-        pending = render_pending_bar(status, role, false, false),
-        table = render_policies_table(policies, role, false),
+        bar = render_pending_bar(pending, false, false),
+        table = render_policies_table(rules, pending.role, false),
     )
 }
 
@@ -333,8 +457,18 @@ mod tests {
 
     #[test]
     fn empty_table_and_read_only_role_have_dedicated_states() {
-        assert!(render_policies_table(&[], UserRole::Admin, false).contains("Create the first rule"));
-        let html = render_policies_panel(&[], UserRole::Auditor, DraftStatus::Clean);
+        assert!(
+            render_policies_table(&[], UserRole::Admin, false).contains("Create the first rule")
+        );
+        let pending = PendingView {
+            status: DraftStatus::Dirty { changes: 1 },
+            role: UserRole::Auditor,
+            diff: String::new(),
+            warnings: Vec::new(),
+            stale: false,
+            simulation: false,
+        };
+        let html = render_policies_panel(&[], &[], &pending);
         assert!(!html.contains("hx-post"));
     }
 }

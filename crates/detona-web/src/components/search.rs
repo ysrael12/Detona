@@ -60,7 +60,11 @@ pub fn render_search_results(
                 .iter()
                 .filter(|n| matches(&format!("{} {} {}", n.label, n.endpoint, n.subnet)))
                 .map(|n| Hit {
-                    icon: if n.kind.starts_with("zone") { "zone" } else { "topology" },
+                    icon: if n.kind.starts_with("zone") {
+                        "zone"
+                    } else {
+                        "topology"
+                    },
                     label: n.label.clone(),
                     context: n.kind_label().to_owned(),
                     url: format!("/ui/vpn-topology?node={}", url_encode(&n.id)),
@@ -91,9 +95,10 @@ pub fn render_search_results(
     let total = hits.len();
     let mut items = String::new();
     for hit in hits.iter().take(MAX_RESULTS) {
-        let jump = hit.jump.as_ref().map_or_else(String::new, |id| {
-            format!(r#" data-jump="{}""#, esc(id))
-        });
+        let jump = hit
+            .jump
+            .as_ref()
+            .map_or_else(String::new, |id| format!(r#" data-jump="{}""#, esc(id)));
         items.push_str(&format!(
             r#"<li><button type="button" class="palette-item" data-palette-item{jump} hx-get="{url}" {WORKSPACE_SWAP}>{icon}<span class="palette-label">{label}</span><span class="muted">{context}</span></button></li>"#,
             url = esc(&hit.url),

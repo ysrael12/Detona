@@ -12,7 +12,9 @@ pub fn icon(name: &str) -> String {
         }
         "metrics" => r#"<path d="M4 4v16h16M8 16v-4M12 16V8M16 16v-6"/>"#,
         "policies" => r#"<path d="M4 6h10M4 12h16M4 18h7M17 4v4M14 16v4"/>"#,
-        "feeds" => r#"<path d="M12 3 5 6v5c0 4.6 2.9 8.2 7 10 4.1-1.8 7-5.4 7-10V6zM12 8v4M12 15.5v.5"/>"#,
+        "feeds" => {
+            r#"<path d="M12 3 5 6v5c0 4.6 2.9 8.2 7 10 4.1-1.8 7-5.4 7-10V6zM12 8v4M12 15.5v.5"/>"#
+        }
         "users" => {
             r#"<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 5a3.5 3.5 0 0 1 0 6.5M18 14.6c1.8.9 3 2.9 3 5.4"/>"#
         }
@@ -27,8 +29,12 @@ pub fn icon(name: &str) -> String {
         "block" => r#"<circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/>"#,
         "warn" => r#"<path d="M12 4 2.8 20h18.4zM12 10v4M12 17v.5"/>"#,
         "minus" => r#"<path d="M6 12h12"/>"#,
-        "lock" => r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#,
-        "zone" => r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 10v10"/>"#,
+        "lock" => {
+            r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#
+        }
+        "zone" => {
+            r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M10 10v10"/>"#
+        }
         _ => "",
     };
     format!(
@@ -56,10 +62,6 @@ pub fn shape_glyph(kind: &str) -> String {
         "ipsec_site" => {
             r#"<path d="M6 4V2.8a2 2 0 0 1 4 0V4"/><rect x="3" y="4" width="10" height="3"/><rect x="3" y="7.8" width="10" height="3"/><rect x="3" y="11.6" width="10" height="2.8"/>"#
         }
-        // Concentric TLS portal ring + core
-        "openvpn" => {
-            r#"<circle class="glyph-ring" cx="8" cy="7.5" r="5"/><circle cx="8" cy="7.5" r="1.6"/><path d="M4 14h8"/>"#
-        }
         // Geodesic WAN globe
         "zone_wan" => {
             r#"<circle class="glyph-ring" cx="8" cy="8" r="6"/><ellipse class="glyph-ring" cx="8" cy="8" rx="2.8" ry="6"/><path d="M2.2 8h11.6"/>"#
@@ -69,7 +71,9 @@ pub fn shape_glyph(kind: &str) -> String {
             r#"<rect x="1.5" y="4" width="13" height="3.4" rx="0.8"/><rect x="1.5" y="8.8" width="13" height="3.4" rx="0.8"/>"#
         }
         // Enterprise switch chassis
-        _ => r#"<rect x="1.5" y="5.2" width="13" height="5.6" rx="1"/><circle cx="4.2" cy="8" r="0.9"/><circle cx="7" cy="8" r="0.9"/><circle cx="9.8" cy="8" r="0.9"/>"#,
+        _ => {
+            r#"<rect x="1.5" y="5.2" width="13" height="5.6" rx="1"/><circle cx="4.2" cy="8" r="0.9"/><circle cx="7" cy="8" r="0.9"/><circle cx="9.8" cy="8" r="0.9"/>"#
+        }
     };
     format!(
         r#"<svg class="glyph glyph-{kind}" viewBox="0 0 16 16" aria-hidden="true" focusable="false">{body}</svg>"#,

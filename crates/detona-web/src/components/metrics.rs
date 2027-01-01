@@ -1,40 +1,56 @@
 //! Prometheus `/metrics` and verdict distribution HTMX component (Spec 13 & 17).
 
-use crate::components::{esc, render_live_region, render_telemetry_bar};
-use detona_obs::MetricsRegistry;
-use std::sync::atomic::Ordering;
+use crate::components::{esc, render_empty_state, render_live_region, render_telemetry_bar};
+use detona_obs::{MetricsRegistry, TrafficTotals};
 
-/// Renders the polled metrics fragment served at `GET /ui/metrics/live`.
-#[must_use]
-pub fn render_metrics_live(metrics: &MetricsRegistry) -> String {
+fn verdict_bars(totals: TrafficTotals) -> String {
     let rows = [
-        ("Accepted", "allow", metrics.packets_accepted.load(Ordering::Relaxed)),
-        ("Dropped", "drop", metrics.packets_dropped.load(Ordering::Relaxed)),
-        ("Blocked by DPI", "slate", metrics.dpi_blocks.load(Ordering::Relaxed)),
-        ("Blocked by DoS or scan rules", "warn", metrics.dos_drops.load(Ordering::Relaxed)),
+        ("Accepted", "allow", totals.accepted),
+        ("Dropped", "drop", totals.dropped),
+        ("Rejected", "warn", totals.rejected),
     ];
-    let sum: u64 = rows.iter().map(|(_, _, n)| n).sum();
-    let total = sum.max(1);
+    // Widened: packet counters can exceed u64::MAX / 100 on long-lived hosts.
+    let sum: u128 = rows.iter().map(|(_, _, n)| u128::from(*n)).sum();
     let mut bars = String::new();
     for (label, tone, count) in rows {
-        // Widen before multiplying: packet counters can exceed u64::MAX / 100 on long-lived hosts.
-        let pct = u128::from(count) * 100 / u128::from(total);
+        let pct = u128::from(count) * 100 / sum.max(1);
         bars.push_str(&format!(
             r#"<div class="bar-row"><span>{label}</span><progress class="metric-bar metric-bar-{tone}" value="{pct}" max="100" aria-label="{label} share"></progress><span class="num">{count}</span><span class="num muted">{pct}%</span></div>"#
         ));
     }
     let note = if sum == 0 {
-        r#"<p class="muted">No blocked traffic recorded yet. All counters are at 0.</p>"#
+        r#"<p class="muted">No packet has reached a rule yet.</p>"#
     } else {
         ""
     };
+    format!(r#"<div class="bar-stack">{bars}</div>{note}"#)
+}
 
+/// Renders the polled metrics fragment served at `GET /ui/metrics/live`.
+#[must_use]
+pub fn render_metrics_live(metrics: &MetricsRegistry) -> String {
+    let verdicts = metrics.traffic().map_or_else(
+        || {
+            render_empty_state(
+                "metrics",
+                "No traffic data",
+                "Counters appear when the Detona daemon enforces rules in the kernel.",
+                "",
+            )
+        },
+        verdict_bars,
+    );
+    let exposition = metrics.render_prometheus();
+    let exposition = if exposition.is_empty() {
+        r#"<p class="muted">Nothing is being measured yet.</p>"#.to_owned()
+    } else {
+        format!(r#"<pre class="code-box">{}</pre>"#, esc(&exposition))
+    };
     render_live_region(
         "/ui/metrics/live",
         &format!(
-            r#"<div class="card"><h2>Verdict distribution</h2><div class="bar-stack">{bars}</div>{note}</div>
-<div class="card"><h2>Prometheus output</h2><p class="muted">Same text served at <code>GET /metrics</code>.</p><pre class="code-box">{prom}</pre></div>"#,
-            prom = esc(&metrics.render_prometheus()),
+            r#"<div class="card"><h2>Verdict distribution</h2>{verdicts}</div>
+<div class="card"><h2>Prometheus output</h2><p class="muted">Same text served at <code>GET /metrics</code>.</p>{exposition}</div>"#
         ),
     )
 }

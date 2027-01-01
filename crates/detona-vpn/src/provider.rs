@@ -1,4 +1,4 @@
-//! Extensible `VpnProvider` contract (WireGuard default in v1, OpenVPN planned for Phase 4 — Spec 15 / ADR-0007).
+//! WireGuard tunnel and peer provisioning (Spec 15 / ADR-0007).
 
 use crate::crypto::{CryptoError, generate_x25519_keypair, render_qr_unicode};
 use detona_core::{IpMatch, TunnelRole, WireGuardPeerConfig, WireGuardTunnelConfig};
@@ -9,15 +9,6 @@ use std::fmt::Write;
 use std::net::IpAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-
-/// Supported VPN backend technologies (WireGuard + IPsec Site-to-Site in v1; OpenVPN in Phase 4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VpnBackendKind {
-    WireGuard,
-    Ipsec,
-    OpenVpn,
-}
 
 /// Errors raised during tunnel setup, peer provisioning, or revocation.
 #[derive(Debug, Error)]
@@ -34,6 +25,14 @@ pub enum VpnError {
     #[error("vpn peer `{peer_id}` not found in tunnel `{tunnel}`")]
     PeerNotFound { tunnel: String, peer_id: String },
 
+    /// Tunnel definition cannot be turned into a working configuration.
+    #[error("invalid vpn configuration: {0}")]
+    InvalidConfig(String),
+
+    /// Certificate authority failure.
+    #[error("openvpn certificates: {0}")]
+    Pki(String),
+
     /// Requested peer address collides with the server or an existing peer.
     #[error("peer IP `{0}` is already assigned or outside tunnel subnet")]
     IpConflict(IpAddr),
@@ -41,6 +40,12 @@ pub enum VpnError {
     /// Tunnel address space has no remaining host IP addresses.
     #[error("tunnel `{0}` has no available host IP addresses")]
     SubnetExhausted(String),
+}
+
+impl From<rcgen::Error> for VpnError {
+    fn from(err: rcgen::Error) -> Self {
+        Self::Pki(err.to_string())
+    }
 }
 
 /// Input parameters for provisioning a new VPN peer.
@@ -65,54 +70,9 @@ pub struct ClientProfileBundle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelStatus {
     pub iface: String,
-    pub kind: VpnBackendKind,
     pub listen_port: u16,
     pub active_peers: usize,
     pub total_peers: usize,
-}
-
-/// Extensible VPN provider contract (Spec 15).
-pub trait VpnProvider: Send + Sync {
-    /// Identifies the VPN technology implemented by this provider.
-    fn kind(&self) -> VpnBackendKind;
-
-    /// Synchronizes a declarative tunnel definition.
-    ///
-    /// # Errors
-    /// Returns [`VpnError`] if tunnel registration fails.
-    fn sync_tunnel(
-        &mut self,
-        cfg: &WireGuardTunnelConfig,
-        server_public_key: String,
-    ) -> Result<(), VpnError>;
-
-    /// Provisions a new peer, returning its one-time client `.conf` and QR code.
-    ///
-    /// # Errors
-    /// Returns [`VpnError`] if the tunnel does not exist or IP allocation fails.
-    fn add_peer(
-        &mut self,
-        tunnel: &str,
-        req: &PeerProvisionRequest,
-    ) -> Result<ClientProfileBundle, VpnError>;
-
-    /// Immediately revokes `peer_id` from `tunnel`.
-    ///
-    /// # Errors
-    /// Returns [`VpnError::TunnelNotFound`] or [`VpnError::PeerNotFound`].
-    fn revoke_peer(&mut self, tunnel: &str, peer_id: &str) -> Result<(), VpnError>;
-
-    /// Returns current tunnel status.
-    ///
-    /// # Errors
-    /// Returns [`VpnError::TunnelNotFound`] if the tunnel is unknown.
-    fn status(&self, tunnel: &str) -> Result<TunnelStatus, VpnError>;
-
-    /// Removes `tunnel` state managed by this provider.
-    ///
-    /// # Errors
-    /// Returns [`VpnError::TunnelNotFound`] if the tunnel is unknown.
-    fn teardown(&mut self, tunnel: &str) -> Result<(), VpnError>;
 }
 
 struct ManagedWgTunnel {
@@ -140,18 +100,9 @@ impl WireGuardProvider {
     pub fn tunnel_config(&self, iface: &str) -> Option<&WireGuardTunnelConfig> {
         self.tunnels.get(iface).map(|t| &t.config)
     }
-}
 
-impl VpnProvider for WireGuardProvider {
-    fn kind(&self) -> VpnBackendKind {
-        VpnBackendKind::WireGuard
-    }
-
-    fn sync_tunnel(
-        &mut self,
-        cfg: &WireGuardTunnelConfig,
-        server_public_key: String,
-    ) -> Result<(), VpnError> {
+    /// Registers or replaces a tunnel definition.
+    pub fn sync_tunnel(&mut self, cfg: &WireGuardTunnelConfig, server_public_key: String) {
         self.tunnels.insert(
             cfg.iface.clone(),
             ManagedWgTunnel {
@@ -159,10 +110,13 @@ impl VpnProvider for WireGuardProvider {
                 server_public_key,
             },
         );
-        Ok(())
     }
 
-    fn add_peer(
+    /// Provisions a new peer, returning its one-time client `.conf` and QR code.
+    ///
+    /// # Errors
+    /// Returns [`VpnError`] if the tunnel does not exist or IP allocation fails.
+    pub fn add_peer(
         &mut self,
         tunnel: &str,
         req: &PeerProvisionRequest,
@@ -243,7 +197,11 @@ impl VpnProvider for WireGuardProvider {
         })
     }
 
-    fn revoke_peer(&mut self, tunnel: &str, peer_id: &str) -> Result<(), VpnError> {
+    /// Immediately revokes `peer_id` from `tunnel`.
+    ///
+    /// # Errors
+    /// Returns [`VpnError::TunnelNotFound`] or [`VpnError::PeerNotFound`].
+    pub fn revoke_peer(&mut self, tunnel: &str, peer_id: &str) -> Result<(), VpnError> {
         let managed = self
             .tunnels
             .get_mut(tunnel)
@@ -259,7 +217,11 @@ impl VpnProvider for WireGuardProvider {
         Ok(())
     }
 
-    fn status(&self, tunnel: &str) -> Result<TunnelStatus, VpnError> {
+    /// Returns current tunnel status.
+    ///
+    /// # Errors
+    /// Returns [`VpnError::TunnelNotFound`] if the tunnel is unknown.
+    pub fn status(&self, tunnel: &str) -> Result<TunnelStatus, VpnError> {
         let managed = self
             .tunnels
             .get(tunnel)
@@ -267,14 +229,17 @@ impl VpnProvider for WireGuardProvider {
         let active_peers = managed.config.peers.iter().filter(|p| p.enabled).count();
         Ok(TunnelStatus {
             iface: managed.config.iface.clone(),
-            kind: VpnBackendKind::WireGuard,
             listen_port: managed.config.listen_port,
             active_peers,
             total_peers: managed.config.peers.len(),
         })
     }
 
-    fn teardown(&mut self, tunnel: &str) -> Result<(), VpnError> {
+    /// Removes `tunnel` from this provider.
+    ///
+    /// # Errors
+    /// Returns [`VpnError::TunnelNotFound`] if the tunnel is unknown.
+    pub fn teardown(&mut self, tunnel: &str) -> Result<(), VpnError> {
         self.tunnels
             .remove(tunnel)
             .map(|_| ())
@@ -316,9 +281,7 @@ mod tests {
         };
 
         let mut provider = WireGuardProvider::new();
-        provider
-            .sync_tunnel(&tunnel_cfg, server_keys.public_key_b64().to_owned())
-            .unwrap();
+        provider.sync_tunnel(&tunnel_cfg, server_keys.public_key_b64().to_owned());
 
         let bundle = provider
             .add_peer(
@@ -333,8 +296,16 @@ mod tests {
             .unwrap();
 
         // Management tunnel uses split-tunnel AllowedIPs = 10.250.0.1/32
-        assert!(bundle.client_config_text.contains("Address = 10.250.0.2/32"));
-        assert!(bundle.client_config_text.contains("AllowedIPs = 10.250.0.1/32"));
+        assert!(
+            bundle
+                .client_config_text
+                .contains("Address = 10.250.0.2/32")
+        );
+        assert!(
+            bundle
+                .client_config_text
+                .contains("AllowedIPs = 10.250.0.1/32")
+        );
         assert!(!bundle.qr_code_unicode.is_empty());
 
         // Stored peer keeps ONLY public key, never client private key

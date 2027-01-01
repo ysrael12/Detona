@@ -25,7 +25,7 @@ Fornecer gerenciamento nativo de VPN no **Detona**, tendo **WireGuard** como pro
 
 ---
 
-## 3. Abstração `VpnProvider` (WireGuard v1 + OpenVPN Futuro)
+## 3. Abstração `VpnProvider` (desenho original, não adotado na `v0.6`)
 
 ```rust
 use ipnet::IpNet;
@@ -36,7 +36,7 @@ use std::net::SocketAddr;
 #[serde(rename_all = "snake_case")]
 pub enum VpnBackendKind {
     WireGuard,
-    OpenVpn, // Fase 4 (planejado)
+    OpenVpn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,23 +135,39 @@ Para interligar **diferentes WANs / filiais** (inclusive gateways heterogêneos 
 - **Route-Based VTI (Linux XFRM) & Policy-Based:** cria interface dedicada `xfrm0` (`if_id_in`/`if_id_out`) vinculada a uma Security Zone própria (`VPN_S2S`), permitindo roteamento padrão e failover entre **`local_wan_iface`** e **`backup_wan_iface`** com **Dead Peer Detection (DPD)**.
 - **Integração automática no `nftables` (`table inet detona`):**
   1. `chain input`: abre **IKE (`UDP/500`)**, **NAT-T (`UDP/4500`)** e **ESP (`meta l4proto esp`)** apenas a partir do `remote_gateway` na WAN primária e de backup;
-  2. `chain postrouting_nat`: injeta **IPsec NAT Exemption** (`meta ipsec exists counter accept`) antes do `masquerade` para evitar NAT acidental no tráfego do túnel;
+  2. `chain postrouting_nat`: injeta **IPsec NAT Exemption** (`rt ipsec exists counter accept`) antes do `masquerade` para evitar NAT acidental no tráfego do túnel;
   3. `chain forward`: aplica **TCP MSS Clamping** (`tcp flags syn tcp option maxseg size set rt mtu`) na saída da zona `VPN_S2S` para evitar fragmentação entre WANs.
-- **Segredos seguros:** PSK (256-bit gerada via `detona vpn psk`) ou certificados X.509 sempre referenciados via arquivo `0600` (`@file:...` no `swanctl.conf`), nunca em texto plano no `detona.toml`.
+- **Segredos seguros:** PSK (256-bit gerada via `detona vpn psk`) ou certificados X.509 ficam em arquivo `0600`, nunca no `detona.toml`. `detona vpn ipsec-render` oculta a chave; com `--output` grava o `swanctl.conf` completo em `0600`, com a chave em Base64 (`0s...`).
 - **Compilação offline:** `detona vpn ipsec-render` gera `swanctl.conf` + comandos `ip link add ... type xfrm` e rotas estáticas.
 
 ---
 
-## 7. Evolução Planejada: OpenVPN (Fase 4)
+## 7. OpenVPN
 
-A estrutura `[vpn]` já prevê a seção `[[vpn.openvpn]]` implementando a mesma trait `VpnProvider`:
-- Suporte a transporte **TCP/443** ou **UDP/1194** (útil em redes corporativas restritivas que bloqueiam UDP/WireGuard);
-- PKI interna gerenciada (CA + certificados cliente/servidor + CRL) e autenticação combinada com credenciais + MFA;
-- Associação à mesma Security Zone (`VPN_MGMT` ou `VPN_REMOTE`), reutilizando 100% das políticas de firewall, NAT e acesso à Web UI.
+```toml
+[[vpn.openvpn]]
+name = "acesso"
+iface = "tun0"
+zone = "VPN"
+protocol = "tcp"
+listen_port = 443
+external_host = "vpn.example.com"
+subnet = "10.251.0.0/24"
+split_routes = ["192.168.10.0/24"]
+```
+
+- `detona vpn openvpn <túnel>` tem `init`, `server`, `add-client`, `revoke-client` e `clients`. O firewall libera a porta do túnel sozinho.
+- A CA fica em `/var/lib/detona/pki/<túnel>`, ou em `pki_dir`. Certificados e CRL valem 10 anos.
+- A chave privada do cliente existe apenas no `.ovpn` entregue.
+- A revogação vale para novas conexões. Uma sessão aberta dura até a próxima renegociação; para encerrá-la já, reinicie o servidor.
+- O processo `openvpn` é iniciado fora do Detona, com a saída de `server`.
+- Usuário e senha com MFA não são exigidos: a autenticação é só por certificado.
+
+O laboratório `run_gateway_lab.sh` conecta um cliente real, revoga o certificado e confirma a recusa.
 
 ---
 
-## 7. Critérios de Aceite & Testes
+## 8. Critérios de Aceite & Testes
 
 1. Geração nativa de par de chaves X25519 + renderização de `.conf` válido (com `AllowedIPs = 10.250.0.1/32` para split-tunnel de gerência) e QR Code ASCII sem depender de `wg`/`qrencode` externos.
 2. Validador garante que nenhum arquivo `.toml` contém chave privada em texto plano e que `allowed_ips` não colidem entre peers do mesmo túnel.

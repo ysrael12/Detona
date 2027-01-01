@@ -32,7 +32,10 @@ async fn topology_handler(
     Query(query): Query<TopologyQuery>,
 ) -> Response {
     let graph = VpnTopologyGraph::from_config(&state.active());
-    html_response(StatusCode::OK, render_vpn_topology_panel(&graph, query.node.as_deref()))
+    html_response(
+        StatusCode::OK,
+        render_vpn_topology_panel(&graph, query.node.as_deref()),
+    )
 }
 
 async fn node_handler(
@@ -56,5 +59,8 @@ async fn node_handler(
 }
 
 async fn topology_json_handler(State(state): State<Arc<WebState>>, _: ApiSession) -> Response {
-    json_response(StatusCode::OK, VpnTopologyGraph::from_config(&state.active()))
+    json_response(
+        StatusCode::OK,
+        VpnTopologyGraph::from_config(&state.active()),
+    )
 }

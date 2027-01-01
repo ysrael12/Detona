@@ -68,7 +68,9 @@ impl WebState {
 
     pub(crate) fn draft_status(&self, draft: &PolicyDraft, active: &[PolicyRule]) -> DraftStatus {
         match self.control.status() {
-            ApplyStatus::Confirming { seconds_left, .. } => DraftStatus::Confirming { seconds_left },
+            ApplyStatus::Confirming { seconds_left, .. } => {
+                DraftStatus::Confirming { seconds_left }
+            }
             ApplyStatus::RollingBack { .. } => DraftStatus::RollingBack,
             ApplyStatus::Idle => match draft.changes(active) {
                 0 => DraftStatus::Clean,
@@ -82,7 +84,11 @@ impl WebState {
         &self,
         step: impl FnOnce(&Authenticator) -> Result<R, AuthError> + Send + 'static,
     ) -> Result<R, AuthError> {
-        let _slot = self.hashing.acquire().await.map_err(|e| AuthError::Crypto(e.to_string()))?;
+        let _slot = self
+            .hashing
+            .acquire()
+            .await
+            .map_err(|e| AuthError::Crypto(e.to_string()))?;
         let auth = Arc::clone(&self.auth);
         tokio::task::spawn_blocking(move || step(&auth))
             .await

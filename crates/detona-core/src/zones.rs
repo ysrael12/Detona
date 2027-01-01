@@ -1,6 +1,6 @@
 //! Security Zones configuration and interface-to-zone index (Spec 01 / ADR-0006).
 
-use crate::types::{Action, ZoneName};
+use crate::types::{Action, ZoneName, is_valid_interface_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -62,7 +62,17 @@ impl ZoneRegistry {
             let mut seen_in_zone = HashSet::with_capacity(zone.members.len());
             for iface in &zone.members {
                 if iface.trim().is_empty() {
-                    errors.push(format!("zone `{}` contains an empty interface name", zone.name));
+                    errors.push(format!(
+                        "zone `{}` contains an empty interface name",
+                        zone.name
+                    ));
+                    continue;
+                }
+                if !is_valid_interface_name(iface) {
+                    errors.push(format!(
+                        "zone `{}` contains invalid interface name {iface:?}",
+                        zone.name
+                    ));
                     continue;
                 }
                 if !seen_in_zone.insert(iface.as_str()) {

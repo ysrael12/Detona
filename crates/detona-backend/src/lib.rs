@@ -1,27 +1,30 @@
 //! Enforcement backend abstraction: Dry-Run, atomic `nftables` (`table inet detona`), and future NFQUEUE/XDP (Spec 06).
 
 pub mod dry_run;
+mod nft_edge;
+mod nft_policy;
 pub mod nftables;
 
-use detona_core::{ConfigError, FirewallConfig};
+use detona_core::{ConfigError, FirewallConfig, RoutingConfig, WanSelection};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use thiserror::Error;
 
 pub use dry_run::DryRunBackend;
-pub use nftables::{NftablesBackend, NftablesCompiler};
+pub use nftables::{DYNAMIC_SETS, NftablesBackend, NftablesCompiler};
 
-/// Errors raised by enforcement backends during check, apply, rollback, or teardown.
+/// Errors raised by enforcement backends during check, apply, or teardown.
 #[derive(Debug, Error)]
 pub enum BackendError {
     /// Configuration failed semantic validation before reaching the kernel.
     #[error("configuration validation error: {0}")]
     Config(#[from] ConfigError),
 
-    /// No previous snapshot is available to roll back to.
-    #[error("no previous configuration snapshot available for rollback")]
-    NoRollbackSnapshot,
+    /// The configuration is valid but cannot be enforced by this backend without changing its meaning.
+    #[error("cannot enforce configuration: {0}")]
+    Unsupported(String),
 
     /// External kernel tool (`nft`) failed to spawn or returned a non-zero exit code.
     #[error("backend command `{cmd}` failed: {detail}")]
@@ -43,6 +46,19 @@ pub struct ApplyReport {
     pub warnings: Vec<String>,
 }
 
+/// Counters read back from the active ruleset. Reset to zero whenever a ruleset is applied.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterSnapshot {
+    /// `(packets, bytes)` keyed by policy rule ID.
+    pub rules: BTreeMap<u32, (u64, u64)>,
+    /// Packets that reached an accept, drop, or reject verdict in the filter chains.
+    pub accepted: u64,
+    pub dropped: u64,
+    pub rejected: u64,
+    /// Sources currently blocked by a DoS or port-scan limit.
+    pub banned: BTreeSet<IpAddr>,
+}
+
 /// Unified enforcement contract implemented by Dry-Run, `nftables`, and future XDP backends (Spec 06).
 pub trait EnforcementBackend: Send + Sync {
     /// Short identifier for this backend (e.g., `"dry-run"`, `"nftables"`).
@@ -54,29 +70,48 @@ pub trait EnforcementBackend: Send + Sync {
     /// Returns [`BackendError`] if validation or dry-run check fails.
     fn dry_run_check(&self, config: &FirewallConfig) -> Result<Vec<String>, BackendError>;
 
-    /// Atomically applies `config`, saving the previous active snapshot for rollback.
+    /// Atomically replaces the active ruleset with `config`, keeping dynamic set contents.
+    ///
+    /// Rolling back means applying an earlier configuration: the caller owns the history, so a
+    /// restart cannot lose the rollback target.
     ///
     /// # Errors
     /// Returns [`BackendError`] if validation or atomic commit fails.
     fn apply(&mut self, config: &FirewallConfig) -> Result<ApplyReport, BackendError>;
 
-    /// Atomically restores the last previously applied snapshot.
-    ///
-    /// # Errors
-    /// Returns [`BackendError::NoRollbackSnapshot`] or [`BackendError::CommandFailed`].
-    fn rollback(&mut self) -> Result<(), BackendError>;
-
-    /// Reads `(packets, bytes)` counters keyed by policy rule ID.
+    /// Reads traffic counters, or `None` when this backend does not see real traffic.
     ///
     /// # Errors
     /// Returns [`BackendError`] if querying the backend fails.
-    fn read_counters(&self) -> Result<BTreeMap<u32, (u64, u64)>, BackendError>;
+    fn read_counters(&self) -> Result<Option<CounterSnapshot>, BackendError>;
 
-    /// Updates a single dynamic IP/CIDR named set without reloading the entire ruleset.
+    /// Replaces the contents of one dynamic IP/CIDR named set without reloading the ruleset.
     ///
     /// # Errors
     /// Returns [`BackendError`] if set synchronization fails.
     fn sync_dynamic_set(&mut self, set_name: &str, entries: &[IpNet]) -> Result<(), BackendError>;
+
+    /// Sends new WAN flows to the gateways in `selection` without reloading the ruleset.
+    ///
+    /// The selection also applies to later [`Self::apply`] calls with the same `routing`.
+    ///
+    /// # Errors
+    /// Returns [`BackendError`] if the update fails.
+    fn sync_wan(
+        &mut self,
+        _routing: &RoutingConfig,
+        _selection: &WanSelection,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Lifts an automatic ban. Returns `false` if `ip` was not banned.
+    ///
+    /// # Errors
+    /// Returns [`BackendError`] if the update fails.
+    fn unban(&mut self, _ip: IpAddr) -> Result<bool, BackendError> {
+        Ok(false)
+    }
 
     /// Removes only the tables/hooks managed by Detona (`table inet detona`).
     ///

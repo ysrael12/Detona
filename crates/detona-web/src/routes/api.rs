@@ -71,5 +71,8 @@ async fn policies_handler(State(state): State<Arc<WebState>>, _: ApiSession) -> 
 }
 
 async fn feeds_handler(State(state): State<Arc<WebState>>, _: ApiSession) -> Response {
-    json_response(StatusCode::OK, &*state.feeds.read().expect("feeds lock poisoned"))
+    json_response(
+        StatusCode::OK,
+        &*state.feeds.read().expect("feeds lock poisoned"),
+    )
 }

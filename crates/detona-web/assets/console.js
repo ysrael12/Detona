@@ -218,7 +218,7 @@
       window.setTimeout(() => {
         if (currentView !== "policies") return;
         window.htmx.ajax("GET", "/ui/policies", { target: "#workspace", swap: "innerHTML" });
-        showToast("Time ran out. The previous rules were restored.", "drop");
+        showToast("Time ran out. Restoring the previous rules.", "drop");
       }, 1200);
     }
   }

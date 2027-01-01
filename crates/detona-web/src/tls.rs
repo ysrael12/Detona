@@ -31,15 +31,18 @@ pub fn load_tls(cfg: &WebUiConfig, bind_ip: IpAddr) -> Result<Option<Arc<ServerC
         if bind_ip.is_loopback() {
             return Ok(None);
         }
-        return Err(WebError::TlsRequired { ip: bind_ip, cert_path: cfg.tls_cert_path.clone() });
+        return Err(WebError::TlsRequired {
+            ip: bind_ip,
+            cert_path: cfg.tls_cert_path.clone(),
+        });
     }
     let fail = |path: &str, err: &dyn std::fmt::Display| WebError::Tls(format!("{path}: {err}"));
     let certs = CertificateDer::pem_file_iter(&cfg.tls_cert_path)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|e| fail(&cfg.tls_cert_path, &e))?;
-    let key = PrivateKeyDer::from_pem_file(&cfg.tls_key_path)
-        .map_err(|e| fail(&cfg.tls_key_path, &e))?;
-    ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let key =
+        PrivateKeyDer::from_pem_file(&cfg.tls_key_path).map_err(|e| fail(&cfg.tls_key_path, &e))?;
+    ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .and_then(|b| b.with_no_client_auth().with_single_cert(certs, key))
         .map(|config| Some(Arc::new(config)))
@@ -100,7 +103,11 @@ impl TlsListener {
                 });
             }
         });
-        Ok(Self { ready, local_addr, acceptor })
+        Ok(Self {
+            ready,
+            local_addr,
+            acceptor,
+        })
     }
 }
 

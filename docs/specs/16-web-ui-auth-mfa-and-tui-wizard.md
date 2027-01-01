@@ -31,7 +31,7 @@ Ao rodar `detona setup` (ou detectar que ainda não existe setup concluído em `
 ## 3. Arquitetura da Web UI (`detona-web`)
 
 - **Servidor HTTP/HTTPS:** **Rust + Axum + Tokio + Rustls** (TLS 1.3 mínimo ou TLS 1.2+ com ciphers modernos).
-- **Frontend SPA embarcado:** assets estáticos compilados (TypeScript/React + Tailwind/shadcn) embutidos no próprio binário via `rust-embed` (zero dependência de Nginx/Node em produção!).
+- **Frontend embarcado:** HTML gerado em Rust com HTMX e Three.js, embutidos no próprio binário via `rust-embed` (zero dependência de Nginx/Node em produção!).
 - **Bind estrito por interface/IP:** o listener `TcpListener` faz bind exclusivamente no IP da interface `wg-mgmt` (ex.: `10.250.0.1:8443`) — e opcionalmente no IP da `MGMT` física — **nunca** em `0.0.0.0` por padrão, garantindo defesa em profundidade (camada de socket + camada `nftables`).
 - **Comunicação com `detona-daemon`:** todas as mutações passam pelo `ConfigManager` do daemon (via IPC ou in-process), preservando validação, revisões e **Safe Apply com countdown na UI** (modal de confirmação de 60s com barra de progresso: se o navegador perder conexão com a UI, o daemon reverte automaticamente!).
 
@@ -73,7 +73,7 @@ pub struct AuthPolicyConfig {
 pub struct AdminUserRecord {
     pub username: String,
     pub password_argon2_hash: String,
-    pub totp_secret_encrypted: Vec<u8>, // cifrado em repouso com chave do host (0600)
+    pub totp_secret_base32: String,     // Base32 em arquivo 0600; cifrar em repouso ficou para depois (Spec 18, D4)
     pub recovery_code_hashes: Vec<String>, // Argon2id, uso único
     pub mfa_enrolled: bool,
     pub updated_at_unix: u64,

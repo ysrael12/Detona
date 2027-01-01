@@ -253,7 +253,9 @@ fn resolve_address<'a>(
         return Some(cached.clone());
     }
     if !visiting.insert(name) {
-        errors.push(format!("cyclic reference detected in address group `{name}`"));
+        errors.push(format!(
+            "cyclic reference detected in address group `{name}`"
+        ));
         return None;
     }
 
@@ -291,6 +293,10 @@ fn resolve_address<'a>(
         AddressObject::InterfaceNet { iface } => {
             if iface.trim().is_empty() {
                 errors.push(format!("address `{name}` has empty interface name"));
+            } else {
+                warnings.push(format!(
+                    "address `{name}` (interface_net `{iface}`) is not resolved yet; matches no IPs"
+                ));
             }
         }
         AddressObject::Group { members } => {

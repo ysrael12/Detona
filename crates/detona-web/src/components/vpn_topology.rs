@@ -1,7 +1,7 @@
 //! Interactive Three.js 3D VPN Tunnel Topology & SVG Network Schematic HTMX module (Spec 15 & 16).
 
-use crate::components::network_art::render_vpn_tunnel_schematic_svg;
 use crate::components::icons::shape_glyph;
+use crate::components::network_art::render_vpn_tunnel_schematic_svg;
 use crate::components::{badge, config_preview_badge, esc, status_badge, url_encode};
 use detona_core::{FirewallConfig, IpsecMode};
 use serde::{Deserialize, Serialize};
@@ -11,16 +11,13 @@ use serde::{Deserialize, Serialize};
 pub struct TopologyNode {
     pub id: String,
     pub label: String,
-    /// Visual node class (`gateway`, `wireguard`, `wireguard_peer`, `ipsec_site`, `openvpn`, `zone_lan`, `zone_dmz`, `zone_wan`, `zone_vpn`).
+    /// Visual node class (`gateway`, `wireguard`, `wireguard_peer`, `ipsec_site`, `zone_lan`, `zone_dmz`, `zone_wan`, `zone_vpn`).
     pub kind: String,
     pub zone: String,
     pub endpoint: String,
     pub subnet: String,
     /// Configuration state, not a live health probe.
     pub status: String,
-    /// `true` for nodes that illustrate a supported protocol but are absent from the configuration.
-    #[serde(default)]
-    pub illustrative: bool,
     pub x: f32,
     pub y: f32,
     pub z: f32,
@@ -34,18 +31,14 @@ pub struct TopologyEdge {
     pub from: String,
     pub to: String,
     pub label: String,
-    /// Protocol type (`wireguard`, `ipsec_vti`, `ipsec_policy`, `openvpn`, `zone`).
+    /// Protocol type (`wireguard`, `ipsec_vti`, `ipsec_policy`, `zone`).
     pub protocol: String,
     pub cipher: String,
-    pub rtt_ms: u32,
-    /// `true` while `rtt_ms` is a static estimate rather than a measured probe result.
-    #[serde(default)]
-    pub rtt_estimated: bool,
+    /// Measured round-trip time, or `None` while nothing probes this link.
+    pub rtt_ms: Option<u32>,
     pub is_backup: bool,
     /// Whether the link is enabled in the configuration.
     pub active: bool,
-    #[serde(default)]
-    pub illustrative: bool,
 }
 
 /// Returns the operator-facing name of a node class.
@@ -55,7 +48,6 @@ fn kind_label(kind: &str) -> &'static str {
         "wireguard" => "WireGuard tunnel",
         "wireguard_peer" => "WireGuard peer",
         "ipsec_site" => "IPsec site",
-        "openvpn" => "OpenVPN",
         "zone_wan" => "WAN zone",
         "zone_dmz" => "DMZ zone",
         "zone_vpn" => "VPN zone",
@@ -79,7 +71,6 @@ impl TopologyEdge {
             "wireguard" => "WireGuard",
             "ipsec_vti" => "IPsec (VTI)",
             "ipsec_policy" => "IPsec (policy)",
-            "openvpn" => "OpenVPN",
             _ => "Zone link",
         }
     }
@@ -90,7 +81,6 @@ impl TopologyEdge {
         match self.protocol.as_str() {
             "wireguard" => "wg",
             "ipsec_vti" | "ipsec_policy" => "warn",
-            "openvpn" => "allow",
             _ => "slate",
         }
     }
@@ -120,19 +110,15 @@ impl VpnTopologyGraph {
             endpoint: format!("port {} ({:?})", cfg.web_ui.port, cfg.web_ui.bind_policy),
             subnet: "table inet detona".to_owned(),
             status: "Configured".to_owned(),
-            illustrative: false,
             x: 0.0,
             y: 0.4,
             z: 0.0,
             details: vec![
-                ("Dataplane".to_owned(), "nftables + NFQUEUE + tc".to_owned()),
+                ("Dataplane".to_owned(), "nftables".to_owned()),
                 ("Zones".to_owned(), cfg.zones.len().to_string()),
                 ("Policies".to_owned(), cfg.policies.len().to_string()),
                 ("NAT Rules".to_owned(), cfg.nat.len().to_string()),
-                (
-                    "Default Action".to_owned(),
-                    cfg.defaults.action.to_string(),
-                ),
+                ("Default Action".to_owned(), cfg.defaults.action.to_string()),
             ],
         });
 
@@ -165,7 +151,6 @@ impl VpnTopologyGraph {
                 },
                 subnet: format!("bogons_blocked={}", z.block_bogons),
                 status: "Configured".to_owned(),
-                illustrative: false,
                 x: radius * angle.cos(),
                 y: -0.4,
                 z: radius * angle.sin(),
@@ -190,11 +175,9 @@ impl VpnTopologyGraph {
                 label: format!("Zone {}", z.name),
                 protocol: "zone".to_owned(),
                 cipher: "L3 Segmented".to_owned(),
-                rtt_ms: 1,
-                rtt_estimated: true,
+                rtt_ms: None,
                 is_backup: false,
                 active: true,
-                illustrative: false,
             });
         }
 
@@ -211,7 +194,6 @@ impl VpnTopologyGraph {
                 endpoint: wg.external_endpoint.clone(),
                 subnet: wg.address.to_string(),
                 status: "Configured".to_owned(),
-                illustrative: false,
                 x: base_x,
                 y: 1.1,
                 z: base_z,
@@ -231,16 +213,14 @@ impl VpnTopologyGraph {
                 label: format!("{} ({:?})", wg.iface, wg.role),
                 protocol: "wireguard".to_owned(),
                 cipher: "X25519 / ChaCha20".to_owned(),
-                rtt_ms: 8,
-                rtt_estimated: true,
+                rtt_ms: None,
                 is_backup: false,
                 active: true,
-                illustrative: false,
             });
 
             // Peer satellites orbiting their WireGuard hub
             for (p_idx, peer) in wg.peers.iter().enumerate() {
-                let peer_id = format!("peer-{}", peer.id);
+                let peer_id = format!("peer-{}-{}", wg.iface, peer.id);
                 let px = base_x - 3.0;
                 let pz = base_z + (p_idx as f32 - 0.5) * 2.2;
                 let allowed = peer
@@ -257,7 +237,6 @@ impl VpnTopologyGraph {
                     endpoint: format!("keepalive {}s", peer.persistent_keepalive.unwrap_or(25)),
                     subnet: allowed.clone(),
                     status: if peer.enabled { "Enabled" } else { "Disabled" }.to_owned(),
-                    illustrative: false,
                     x: px,
                     y: 0.4,
                     z: pz,
@@ -275,11 +254,9 @@ impl VpnTopologyGraph {
                     label: format!("Peer {}", peer.name),
                     protocol: "wireguard".to_owned(),
                     cipher: "X25519".to_owned(),
-                    rtt_ms: 14,
-                    rtt_estimated: true,
+                    rtt_ms: None,
                     is_backup: false,
                     active: peer.enabled,
-                    illustrative: false,
                 });
             }
         }
@@ -321,7 +298,6 @@ impl VpnTopologyGraph {
                 endpoint: ipsec.remote_gateway.clone(),
                 subnet: remotes.clone(),
                 status: if ipsec.enabled { "Enabled" } else { "Disabled" }.to_owned(),
-                illustrative: false,
                 x: sx,
                 y: 1.4,
                 z: sz,
@@ -350,11 +326,9 @@ impl VpnTopologyGraph {
                 label: format!("{} via {}", ipsec.name, ipsec.local_wan_iface),
                 protocol: proto.to_owned(),
                 cipher: "IKEv2 AES-256-GCM".to_owned(),
-                rtt_ms: 22,
-                rtt_estimated: true,
+                rtt_ms: None,
                 is_backup: false,
                 active: ipsec.enabled,
-                illustrative: false,
             });
 
             if let Some(backup_wan) = &ipsec.backup_wan_iface {
@@ -365,47 +339,12 @@ impl VpnTopologyGraph {
                     label: format!("{} Failover ({backup_wan})", ipsec.name),
                     protocol: proto.to_owned(),
                     cipher: "IKEv2 Standby".to_owned(),
-                    rtt_ms: 48,
-                    rtt_estimated: true,
+                    rtt_ms: None,
                     is_backup: true,
                     active: ipsec.enabled,
-                    illustrative: false,
                 });
             }
         }
-
-        // 5. Illustrative OpenVPN fallback: there is no `[vpn.openvpn]` schema yet, so this is always flagged as a sample
-        nodes.push(TopologyNode {
-            id: "ovpn-fallback".to_owned(),
-            label: "OpenVPN TCP/443".to_owned(),
-            kind: "openvpn".to_owned(),
-            zone: "VPN_REMOTE".to_owned(),
-            endpoint: "TCP/443 Fallback".to_owned(),
-            subnet: "10.251.0.0/24".to_owned(),
-            status: "Not configured".to_owned(),
-            illustrative: true,
-            x: -1.8,
-            y: 2.3,
-            z: 5.2,
-            details: vec![
-                ("Provider".to_owned(), "VpnBackendKind::OpenVpn".to_owned()),
-                ("Transport".to_owned(), "TCP/443".to_owned()),
-                ("Cipher".to_owned(), "TLS 1.3 + AES-256-GCM".to_owned()),
-            ],
-        });
-        edges.push(TopologyEdge {
-            id: "edge-ovpn-fallback".to_owned(),
-            from: "detona-gw".to_owned(),
-            to: "ovpn-fallback".to_owned(),
-            label: "OpenVPN Fallback (TCP/443)".to_owned(),
-            protocol: "openvpn".to_owned(),
-            cipher: "TLS 1.3 / AES-256-GCM".to_owned(),
-            rtt_ms: 19,
-            rtt_estimated: true,
-            is_backup: true,
-            active: false,
-            illustrative: true,
-        });
 
         Self {
             gateway_name: "Detona Edge GW".to_owned(),
@@ -447,17 +386,12 @@ pub fn render_vpn_topology_panel(graph: &VpnTopologyGraph, selected: Option<&str
 
     let mut edge_rows = String::new();
     for edge in &graph.edges {
-        let rtt = if edge.rtt_estimated {
-            format!(
-                r#"<span data-sample="true">~{} ms</span> {}"#,
-                edge.rtt_ms,
-                config_preview_badge()
-            )
-        } else {
-            format!("{} ms", edge.rtt_ms)
-        };
+        let rtt = edge.rtt_ms.map_or_else(
+            || r#"—<span class="sr-only"> not measured</span>"#.to_owned(),
+            |ms| format!("{ms} ms"),
+        );
         edge_rows.push_str(&format!(
-            r#"<tr{sample}>
+            r#"<tr>
   <th scope="row">{label}</th>
   <td>{proto}</td>
   <td><code>{cipher}</code></td>
@@ -465,14 +399,11 @@ pub fn render_vpn_topology_panel(graph: &VpnTopologyGraph, selected: Option<&str
   <td>{role}</td>
   <td>{state}</td>
 </tr>"#,
-            sample = if edge.illustrative { r#" data-sample="true""# } else { "" },
             label = esc(&edge.label),
             proto = badge(edge.protocol_label(), edge.tone()),
             cipher = esc(&edge.cipher),
             role = if edge.is_backup { "Backup" } else { "Primary" },
-            state = if edge.illustrative {
-                status_badge("Not configured", "muted")
-            } else if edge.active {
+            state = if edge.active {
                 status_badge("Enabled", "allow")
             } else {
                 status_badge("Disabled", "muted")
@@ -518,7 +449,7 @@ pub fn render_vpn_topology_panel(graph: &VpnTopologyGraph, selected: Option<&str
   <div class="card">
     <div class="row-between"><h2>Links</h2><span class="badge badge-slate">{edge_count} total</span></div>
     <div class="table-wrap" role="region" aria-label="Links table" tabindex="0"><table>
-      <thead><tr><th scope="col">Link</th><th scope="col">Protocol</th><th scope="col">Cryptography</th><th scope="col" class="num">Estimated RTT</th><th scope="col">Path</th><th scope="col">Config state</th></tr></thead>
+      <thead><tr><th scope="col">Link</th><th scope="col">Protocol</th><th scope="col">Cryptography</th><th scope="col" class="num">RTT</th><th scope="col">Path</th><th scope="col">Config state</th></tr></thead>
       <tbody>{edge_rows}</tbody>
     </table></div>
   </div>
@@ -552,17 +483,61 @@ pub fn render_node_inspector_card(node: &TopologyNode) -> String {
     };
 
     format!(
-        r#"<div class="inspector-body" data-inspected-node="{id}"{sample}>
+        r#"<div class="inspector-body" data-inspected-node="{id}">
   <p class="inspector-kind">{glyph}{kind}</p>
   <h2>{label}</h2>
-  <div class="btn-group">{state}{preview}</div>
+  <div class="btn-group">{state}</div>
   <dl class="kv-list">{rows}</dl>
 </div>"#,
         id = esc(&node.id),
-        sample = if node.illustrative { r#" data-sample="true""# } else { "" },
         glyph = shape_glyph(&node.kind),
         kind = node.kind_label(),
         label = esc(&node.label),
-        preview = if node.illustrative { config_preview_badge() } else { "" },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PEER: &str = "id = \"laptop\"\nname = \"Laptop\"\npublic_key = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\n";
+
+    #[test]
+    fn configuration_without_vpn_draws_no_vpn_and_no_latency() {
+        let graph = VpnTopologyGraph::from_config(&FirewallConfig::built_in_example());
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .all(|n| n.kind == "gateway" || n.kind.starts_with("zone_"))
+        );
+        assert!(
+            graph
+                .edges
+                .iter()
+                .all(|e| e.rtt_ms.is_none() && e.protocol == "zone")
+        );
+    }
+
+    #[test]
+    fn same_peer_id_on_two_tunnels_yields_distinct_nodes() {
+        let mut toml = "schema_version = 1\n".to_owned();
+        for (n, iface) in ["wg0", "wg1"].iter().enumerate() {
+            toml.push_str(&format!(
+                "[[zones]]\nname = \"VPN{n}\"\nmembers = [\"{iface}\"]\n\
+                 [[vpn.wireguard]]\niface = \"{iface}\"\nrole = \"remote_access\"\nzone = \"VPN{n}\"\n\
+                 listen_port = {}\naddress = \"10.{n}.0.1/24\"\nexternal_endpoint = \"203.0.113.1:51820\"\n\
+                 private_key_path = \"/k{n}\"\n[[vpn.wireguard.peers]]\n{PEER}allowed_ips = [\"10.{n}.0.2/32\"]\n",
+                51820 + n
+            ));
+        }
+        let cfg = FirewallConfig::from_toml_str(&toml).unwrap();
+        let graph = VpnTopologyGraph::from_config(&cfg);
+        let mut ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        let total = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), total);
+        assert!(ids.contains(&"peer-wg0-laptop") && ids.contains(&"peer-wg1-laptop"));
+    }
 }

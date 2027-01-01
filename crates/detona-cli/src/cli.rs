@@ -1,6 +1,7 @@
 //! Command-line argument definitions (`clap`) following Spec 00, 13, 15, and 16.
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 /// Detona — Linux Edge Firewall CLI & TUI.
@@ -42,9 +43,28 @@ pub enum Commands {
         #[arg(long)]
         dry_run: bool,
 
+        /// Seconds to confirm the new rules before the previous ones return automatically.
+        #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(5..=3600))]
+        confirm_timeout: u64,
+
+        /// Keep the new rules at once, without the automatic rollback.
+        #[arg(long)]
+        no_confirm: bool,
+
         /// Directory storing versioned configuration snapshots for rollback.
         #[arg(long, default_value = "/var/lib/detona/revisions")]
         revisions_dir: PathBuf,
+
+        /// Control socket of the daemon, which performs the apply when it is running.
+        #[arg(long, default_value = "/run/detona/detonad.sock")]
+        ipc_socket: PathBuf,
+    },
+
+    /// Keep the rules awaiting confirmation in the daemon, for example from a new SSH session.
+    Confirm {
+        /// Control socket of the daemon.
+        #[arg(long, default_value = "/run/detona/detonad.sock")]
+        ipc_socket: PathBuf,
     },
 
     /// Show line diff between `detona.toml` and the latest saved revision.
@@ -63,12 +83,16 @@ pub enum Commands {
 
     /// Roll back `table inet detona` to the previous or a specific revision ID.
     Rollback {
-        /// Optional specific revision ID (defaults to second-newest revision).
+        /// Optional specific revision ID (defaults to the last confirmed one that differs from the active rules).
         revision_id: Option<String>,
 
         /// Directory storing versioned configuration snapshots.
         #[arg(long, default_value = "/var/lib/detona/revisions")]
         revisions_dir: PathBuf,
+
+        /// Control socket of the daemon, which performs the rollback when it is running.
+        #[arg(long, default_value = "/run/detona/detonad.sock")]
+        ipc_socket: PathBuf,
     },
 
     /// Native WireGuard VPN utilities (X25519 keygen and client peer QR/`.conf` provisioning).
@@ -123,11 +147,65 @@ pub enum Commands {
         action: DpiCommands,
     },
 
-    /// Embedded Web UI & Prometheus `/metrics` server (Spec 16 / ADR-0007).
+    /// Embedded Web UI (HTMX + Three.js 3D VPN Topology) & Prometheus `/metrics` server (Spec 16 / ADR-0007).
     Web {
         #[command(subcommand)]
         action: WebCommands,
     },
+
+    /// Show or lift automatic bans (DoS and port-scan limits). Needs the running daemon.
+    Bans {
+        /// Address to unblock. Without it, the blocked addresses are listed.
+        #[arg(long, value_name = "IP")]
+        unban: Option<IpAddr>,
+
+        /// Control socket of the daemon.
+        #[arg(long, default_value = "/run/detona/detonad.sock")]
+        ipc_socket: PathBuf,
+    },
+
+    /// Start the Detona daemon: enforces the rules and serves the control socket, probes, feeds, and Web UI.
+    Daemon(DaemonArgs),
+}
+
+/// Options of `detona daemon`.
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    /// Path to the control-plane Unix socket [default: /run/detona/detonad.sock].
+    #[arg(long)]
+    pub ipc_socket: Option<PathBuf>,
+
+    /// Path to the rotating JSONL security event log [default: /var/log/detona/events.jsonl].
+    #[arg(long)]
+    pub event_log: Option<PathBuf>,
+
+    /// Directory storing versioned configuration snapshots.
+    #[arg(long, default_value = "/var/lib/detona/revisions")]
+    pub revisions_dir: PathBuf,
+
+    /// Address of the Web UI [default: address of the WireGuard tunnel with role `management`].
+    #[arg(long, value_name = "IP")]
+    pub web_bind: Option<IpAddr>,
+
+    /// Credential store created by `detona setup`.
+    #[arg(long, default_value = "/var/lib/detona/auth.db")]
+    pub auth_db: PathBuf,
+
+    /// Simulate on loopback with demo accounts. Never touches the kernel, the config, or the network.
+    #[arg(long)]
+    pub allow_local_dev: bool,
+
+    /// Path to `feeds.presets.toml`.
+    #[arg(long, default_value = "configs/feeds.presets.toml")]
+    pub presets: PathBuf,
+
+    /// Feed profile to download and enforce (`none` downloads nothing).
+    #[arg(long, default_value = "security_core")]
+    pub feed_profile: String,
+
+    /// Directory keeping the last good copy of each feed.
+    #[arg(long, default_value = "/var/lib/detona/feeds")]
+    pub feeds_dir: PathBuf,
 }
 
 /// Threat Intelligence Feed CLI subcommands.
@@ -163,24 +241,32 @@ pub enum DpiCommands {
 /// Embedded Web UI server subcommands.
 #[derive(Debug, Subcommand)]
 pub enum WebCommands {
-    /// Serve the embedded Web UI SPA, Management API, and `/metrics`.
-    Serve {
-        /// Explicit bind IP address (wildcard `0.0.0.0`/`::` is forbidden under `vpn_only`).
-        #[arg(long)]
-        bind: Option<String>,
+    /// Preview the Web UI in simulation: rules are never applied. Use `detona daemon` to enforce them.
+    Serve(WebServeArgs),
+}
 
-        /// TCP port to listen on (defaults to `web_ui.port` from config or 8443).
-        #[arg(long)]
-        port: Option<u16>,
+/// Options of `detona web serve`.
+#[derive(Debug, Args)]
+pub struct WebServeArgs {
+    /// Address to listen on [default: address of the WireGuard tunnel with role `management`].
+    #[arg(long, value_name = "IP")]
+    pub bind: Option<IpAddr>,
 
-        /// Allow binding `127.0.0.1` for local development/testing without a WireGuard interface.
-        #[arg(long)]
-        allow_local_dev: bool,
+    /// TCP port to listen on (defaults to `web_ui.port` from config or 8443).
+    #[arg(long)]
+    pub port: Option<u16>,
 
-        /// Path to `feeds.presets.toml` for `/api/v1/feeds`.
-        #[arg(long, default_value = "configs/feeds.presets.toml")]
-        presets: PathBuf,
-    },
+    /// Credential store created by `detona setup`.
+    #[arg(long, default_value = "/var/lib/detona/auth.db")]
+    pub auth_db: PathBuf,
+
+    /// Use demo accounts without MFA. Only allowed on loopback.
+    #[arg(long)]
+    pub allow_local_dev: bool,
+
+    /// Path to `feeds.presets.toml`.
+    #[arg(long, default_value = "configs/feeds.presets.toml")]
+    pub presets: PathBuf,
 }
 
 /// WireGuard & IPsec Site-to-Site VPN management subcommands.
@@ -192,8 +278,21 @@ pub enum VpnCommands {
     /// Generate a 256-bit random Pre-Shared Key (PSK) for IPsec Site-to-Site IKEv2 tunnels.
     Psk,
 
+    /// Manage OpenVPN certificates and client profiles.
+    Openvpn {
+        /// Tunnel name, from `[[vpn.openvpn]]`.
+        tunnel: String,
+
+        #[command(subcommand)]
+        action: OpenVpnCommands,
+    },
+
     /// Compile IPsec Site-to-Site tunnels from `detona.toml` into `swanctl.conf` and XFRM VTI commands.
-    IpsecRender,
+    IpsecRender {
+        /// Write a usable `swanctl.conf` with the real keys, mode 0600. Without it, keys are hidden.
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
 
     /// Provision a WireGuard management peer and render its split-tunnel `.conf` + terminal QR code.
     PeerAdd {
@@ -212,4 +311,24 @@ pub enum VpnCommands {
         #[arg(long, default_value_t = 51820)]
         port: u16,
     },
+}
+
+/// Operations on one OpenVPN tunnel.
+#[derive(Debug, Subcommand)]
+pub enum OpenVpnCommands {
+    /// Create the certificate authority and the server certificate.
+    Init,
+    /// Print the server configuration.
+    Server,
+    /// Issue a client certificate and write its `.ovpn` profile, mode 0600.
+    AddClient {
+        name: String,
+        /// Profile to create. It holds the only copy of the client's private key.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Revoke a client certificate.
+    RevokeClient { name: String },
+    /// List issued certificates.
+    Clients,
 }

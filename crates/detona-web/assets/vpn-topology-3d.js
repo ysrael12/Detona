@@ -14,7 +14,6 @@
     wireguard: "--node-wg",
     wireguard_peer: "--node-wg",
     ipsec_site: "--node-ipsec",
-    openvpn: "--node-openvpn",
     zone_wan: "--node-wan",
     zone_dmz: "--node-dmz",
     zone_vpn: "--node-vpn-zone",
@@ -23,7 +22,6 @@
     wireguard: "--node-wg",
     ipsec_vti: "--node-ipsec",
     ipsec_policy: "--node-ipsec",
-    openvpn: "--node-openvpn",
   };
 
   let mounted = null;
@@ -54,8 +52,6 @@
   // Builds multi-part procedural 3D network hardware assemblies instead of bare primitives.
   function buildHardwareNode(THREE, node, palette) {
     const accentToken = KIND_TOKENS[node.kind] || "--node-lan";
-    const alpha = node.illustrative ? 0.58 : 1;
-    const isSample = Boolean(node.illustrative);
 
     const group = new THREE.Group();
     group.position.set(node.x, node.y, node.z);
@@ -67,8 +63,6 @@
         new THREE.MeshStandardMaterial({
           metalness: 0.45,
           roughness: 0.42,
-          transparent: isSample,
-          opacity: alpha,
         }),
         "--bg-surface"
       );
@@ -78,8 +72,6 @@
         new THREE.MeshStandardMaterial({
           metalness: 0.55,
           roughness: 0.34,
-          transparent: isSample,
-          opacity: alpha,
         }),
         "--bg-inset"
       );
@@ -90,8 +82,6 @@
           emissiveIntensity: emissiveBoost,
           metalness: 0.28,
           roughness: 0.32,
-          transparent: isSample,
-          opacity: alpha,
         }),
         accentToken
       );
@@ -105,7 +95,7 @@
         palette.register(
           new THREE.LineBasicMaterial({
             transparent: true,
-            opacity: isSample ? 0.4 : 0.78,
+            opacity: 0.78,
           }),
           tokenName || "--border-control"
         )
@@ -233,26 +223,6 @@
         break;
       }
 
-      case "openvpn": {
-        // Dual concentric TLS tunnel portal on technical cradle
-        anim.labelOffsetY = 1.32;
-        addPart(group, new THREE.BoxGeometry(1.1, 0.14, 0.56), darkMat, 0, -0.58, 0, true);
-        const outerRing = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.1, 14, 40), chassisMat);
-        outerRing.position.y = 0.08;
-        outerRing.userData.nodeId = node.id;
-        outerRing.add(makeEdgeLines(outerRing.geometry, accentToken));
-        group.add(outerRing);
-
-        const innerRing = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.045, 12, 36), ledMat);
-        innerRing.position.y = 0.08;
-        innerRing.userData.nodeId = node.id;
-        group.add(innerRing);
-
-        addPart(group, new THREE.OctahedronGeometry(0.18, 0), ledMat, 0, 0.08, 0, false);
-        anim.rotators.push({ obj: innerRing, axis: "y", speed: 0.5 });
-        break;
-      }
-
       case "zone_wan": {
         // Geodesic global internet node + uplink pedestal
         anim.labelOffsetY = 1.35;
@@ -333,7 +303,7 @@
       palette.register(
         new THREE.MeshBasicMaterial({
           transparent: true,
-          opacity: isSample ? 0.12 : 0.22,
+          opacity: 0.22,
         }),
         accentToken
       )
@@ -465,7 +435,7 @@
 
       const el = document.createElement("div");
       el.className = "node-label";
-      el.textContent = node.illustrative ? node.label + " (sample)" : node.label;
+      el.textContent = node.label;
       labelLayer.appendChild(el);
       labels.push({
         el,

@@ -29,7 +29,7 @@ O **Detona** é um **firewall de borda (gateway / perimeter firewall)** em Rust 
 | 12 | [Edge Routing, Multi-WAN & SD-WAN](./specs/12-routing-multiwan-sdwan.md) | Borda L3 · Failover, PBR & SLA Probes | Gateways / Multi-WAN · SD-WAN |
 | 13 | [Observability, Config & TUI Dashboard](./specs/13-observability-config-tui.md) | Operação · Logs, Métricas, Rollback & `ratatui` | Diagnostics & Config History · FortiView & Revisions |
 | 14 | [Deployment, Capabilities & Testes `netns`](./specs/14-deployment-and-testing-netns.md) | Produção & QA · `systemd`, Capabilities, `netns` | Appliance Hardening · Automated Edge Lab |
-| 15 | [VPN Gateway (WireGuard Padrão & Futuro OpenVPN)](./specs/15-vpn-wireguard-and-remote-access.md) | Borda · Túnel `wg-mgmt`, Peers/QR, `VpnProvider` | WireGuard/OpenVPN · SSL/IPsec VPN |
+| 15 | [VPN Gateway (WireGuard Padrão & OpenVPN)](./specs/15-vpn-wireguard-and-remote-access.md) | Borda · Túnel `wg-mgmt`, Peers/QR, `VpnProvider` | WireGuard/OpenVPN · SSL/IPsec VPN |
 | 16 | [Web UI, Autenticação/MFA & TUI Bootstrap Wizard](./specs/16-web-ui-auth-mfa-and-tui-wizard.md) | Management · Axum TLS, Argon2id + TOTP, TUI Setup | WebConfigurator + Console Menu · FortiOS GUI + 2FA |
 | 17 | [UI/UX Audit, Anti-Slop Design System & Three.js/HTMX](./specs/17-ui-ux-antislop-and-design-system.md) | UI/UX · AntiSlopUI + UI/UX Pro Max, WCAG 2.2 AA, 3D VPN | Linear/NOC Ergonomics · Design System & Accessibility |
-| 18 | [Hardening & Lacunas Funcionais (`v0.6.x`)](./specs/18-hardening-and-functional-gaps.md) | Melhoria · Login real, Safe Apply na UI, TLS, CSRF, daemon | — |
+| 18 | [Hardening & Lacunas Funcionais (`v0.6.x`)](./specs/18-hardening-and-functional-gaps.md) | Melhoria · Login real, Safe Apply na UI, TLS, CSRF, daemon (implementada; pendências na §11) | — |

@@ -2,16 +2,11 @@
 
 use crate::components::network_art::render_edge_architecture_svg;
 use crate::components::{
-    WORKSPACE_SWAP, config_preview_badge, esc, kpi_card, render_live_region, render_telemetry_bar,
+    WORKSPACE_SWAP, config_preview_badge, esc, kpi_card, measured, render_live_region,
+    render_telemetry_bar,
 };
 use detona_core::FirewallConfig;
 use detona_obs::MetricsRegistry;
-use std::sync::atomic::Ordering;
-
-/// Tones a counter only once it is non-zero, so a quiet perimeter stays visually quiet.
-fn alert_tone(value: u64, tone: &'static str) -> &'static str {
-    if value == 0 { "neutral" } else { tone }
-}
 
 /// Renders the live KPI fragment (polled via `hx-trigger="every 5s"`).
 #[must_use]
@@ -22,36 +17,29 @@ pub fn render_kpi_grid(
 ) -> String {
     let vpn_total = cfg.vpn.wireguard.len() + cfg.vpn.ipsec.len();
     let enabled = cfg.policies.iter().filter(|p| p.enabled).count();
-    let accepted = metrics.packets_accepted.load(Ordering::Relaxed);
-    let dropped = metrics.packets_dropped.load(Ordering::Relaxed);
-    let conntrack = metrics.conntrack_active.load(Ordering::Relaxed);
-    let dpi_blocks = metrics.dpi_blocks.load(Ordering::Relaxed);
-    let dos_drops = metrics.dos_drops.load(Ordering::Relaxed);
+    let packets = metrics.traffic();
 
     let traffic = [
         kpi_card(
             "Packets accepted",
-            &accepted.to_string(),
-            &format!("{dropped} dropped"),
+            &measured(packets.map(|t| t.accepted)),
+            "Since the daemon started",
+            "neutral",
+        ),
+        kpi_card(
+            "Packets blocked",
+            &measured(packets.map(|t| t.dropped.saturating_add(t.rejected))),
+            &packets.map_or_else(
+                || "Dropped or rejected".to_owned(),
+                |t| format!("{} dropped, {} rejected", t.dropped, t.rejected),
+            ),
             "neutral",
         ),
         kpi_card(
             "Active sessions",
-            &conntrack.to_string(),
+            &measured(metrics.conntrack_active()),
             &format!("Limit {}", cfg.conntrack.max_sessions),
             "neutral",
-        ),
-        kpi_card(
-            "DPI blocks",
-            &dpi_blocks.to_string(),
-            "DNS, SNI, and JA3",
-            alert_tone(dpi_blocks, "drop"),
-        ),
-        kpi_card(
-            "DoS and scan drops",
-            &dos_drops.to_string(),
-            "nft meters and auto-ban",
-            alert_tone(dos_drops, "warn"),
         ),
     ]
     .concat();
@@ -86,8 +74,8 @@ pub fn render_kpi_grid(
         ),
     ]
     .concat();
-    let quiet = if accepted + dropped + dpi_blocks + dos_drops == 0 {
-        r#"<p class="muted">No traffic recorded yet. Counters start when the Detona dataplane reports to this console.</p>"#
+    let quiet = if packets.is_none() {
+        r#"<p class="muted">No traffic data. Counters appear when the Detona daemon enforces rules in the kernel.</p>"#
     } else {
         ""
     };
@@ -127,12 +115,16 @@ pub fn render_overview_panel(
 </section>"#,
         ver = cfg.schema_version,
         bind = cfg.web_ui.bind_policy,
-        ct = if cfg.conntrack.enabled { "enabled" } else { "disabled" },
+        ct = if cfg.conntrack.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        },
         nat = cfg.nat.len(),
         telemetry = render_telemetry_bar("/ui/overview/kpis"),
         kpis = render_kpi_grid(cfg, metrics, feed_count),
         preview = config_preview_badge(),
-        arch_svg = render_edge_architecture_svg(cfg, feed_count),
+        arch_svg = render_edge_architecture_svg(cfg),
     )
 }
 

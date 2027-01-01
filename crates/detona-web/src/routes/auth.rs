@@ -68,7 +68,10 @@ async fn verify_mfa(
 
 /// Logs failures that are the server's fault, since the caller only sees a generic message.
 fn report_operational(err: &AuthError) {
-    if matches!(err, AuthError::Io(_) | AuthError::Crypto(_) | AuthError::MfaNotEnrolled) {
+    if matches!(
+        err,
+        AuthError::Io(_) | AuthError::Crypto(_) | AuthError::MfaNotEnrolled
+    ) {
         eprintln!("detona-web: sign-in refused: {err}");
     }
 }
@@ -111,7 +114,10 @@ async fn ui_login_handler(
 ) -> Response {
     let username = payload.username.clone();
     match login(&state, client, payload).await {
-        Ok(LoginStep1Result { session: Some(grant), .. }) => signed_in_response(&state, grant),
+        Ok(LoginStep1Result {
+            session: Some(grant),
+            ..
+        }) => signed_in_response(&state, grant),
         Ok(res) => {
             let token = res.mfa_challenge_token.unwrap_or_default();
             html_response(StatusCode::OK, render_mfa_card(&token, &username, None))
@@ -161,7 +167,10 @@ async fn api_login_handler(
     Json(payload): Json<LoginRequest>,
 ) -> Response {
     match login(&state, client, payload).await {
-        Ok(LoginStep1Result { session: Some(grant), .. }) => api_signed_in(&grant),
+        Ok(LoginStep1Result {
+            session: Some(grant),
+            ..
+        }) => api_signed_in(&grant),
         Ok(res) => json_response(
             StatusCode::OK,
             serde_json::json!({
@@ -218,7 +227,11 @@ fn signed_in_response(state: &WebState, grant: SessionGrant) -> Response {
         &overview_html(state),
         state.simulation,
     );
-    let mut resp = retarget(html_response(StatusCode::OK, html), "#app-root", "innerHTML");
+    let mut resp = retarget(
+        html_response(StatusCode::OK, html),
+        "#app-root",
+        "innerHTML",
+    );
     set_session_cookie(&mut resp, Some(&grant.session_token));
     resp
 }

@@ -96,9 +96,15 @@ pub async fn serve(
     let result = match tls {
         Some(config) => {
             let listener = TlsListener::new(listener, config)?;
-            axum::serve(listener, service).with_graceful_shutdown(shutdown).await
+            axum::serve(listener, service)
+                .with_graceful_shutdown(shutdown)
+                .await
         }
-        None => axum::serve(listener, service).with_graceful_shutdown(shutdown).await,
+        None => {
+            axum::serve(listener, service)
+                .with_graceful_shutdown(shutdown)
+                .await
+        }
     };
     sweeper.abort();
     result

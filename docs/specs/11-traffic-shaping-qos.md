@@ -1,7 +1,7 @@
 # Spec 11 — Traffic Shaping & QoS
 
 - **Inspiração:** pfSense *Traffic Shaper (HFSC/CBQ/PRIQ) & Limiters* · FortiGate *Traffic Shaping Profiles*
-- **Crate Alvo:** `detona-net::qos`
+- **Código:** `detona-core::qos` (schema), `detona-net::qos` (`tc`) e `detona-backend::nft_edge` (classificação)
 - **Fase:** Fase 3
 
 ---
@@ -12,86 +12,47 @@ Controlar largura de banda, reduzir *bufferbloat* e garantir prioridade para tr�
 
 ---
 
-## 2. Arquitetura (Integração `nftables` + Linux `tc`)
+## 2. Como funciona
 
-1. **Classificação (`nftables`):** políticas que referenciam `shaper_profile` marcam pacotes/fluxos com `meta mark set <class_id>` (e opcionalmente ajustam `DSCP`).
-2. **Agendamento (`tc` via Netlink):**
-   - **Egress (Upload na WAN):** qdisc raiz **HTB** (Hierarchical Token Bucket) com classes por prioridade + leaf qdisc **FQ_CoDel** (ou **CAKE** em modo simplificado para combate automático a bufferbloat).
-   - **Ingress (Download na WAN):** aplicação na saída da interface `LAN` (ou via interface virtual `ifb0` para agregação de múltiplos links).
-   - **Per-IP Limiters (estilo pfSense Limiters):** hash filter por IP de origem/destino (`/32`) ou `cake nat dual-srchost` / `dual-dsthost`, garantindo divisão justa de banda entre usuários da `LAN`.
-
----
-
-## 3. Modelo de Dados (Rust)
-
-```rust
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShaperMode {
-    Shared,    // todo tráfego da política compartilha o teto
-    PerClient, // limite justo por IP interno (LAN)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InterfaceBandwidth {
-    pub iface: String,
-    pub download_kbps: u64,
-    pub upload_kbps: u64,
-    pub overhead_bytes: Option<u8>, // ex.: PPPoE/VLAN overhead para CAKE
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ShaperProfile {
-    pub name: String,
-    pub class_id: u16,              // mapeado para meta mark / HTB classid
-    pub mode: ShaperMode,
-    pub guaranteed_kbps: Option<u64>,
-    pub max_kbps: u64,
-    pub priority: u8,               // 1 (mais alta: VoIP/SSH) .. 7 (bulk)
-    pub set_dscp: Option<u8>,       // ex.: 46 (EF) para tempo real
-}
-```
+- O `nftables` classifica na saída (`meta priority`), sem usar `meta mark`, que pertence ao Multi-WAN. A primeira regra que combina vence.
+- O daemon instala as filas com `tc`, sob o handle `de70:`, e só remove filas com esse handle. Uma mudança ou rollback em `[qos]` é aplicada em até 2 s.
+- **`htb_fq_codel`** (padrão): uma classe por perfil, com banda garantida e máxima. O tráfego sem regra usa o que não foi garantido.
+- **`cake`:** divide a banda entre os hosts e prioriza por DSCP. As bandas dos perfis não se aplicam.
+- Só a saída pode ser limitada. Para limitar download, configure a interface da LAN.
+- Ao instalar, a fila raiz anterior da interface é substituída. Ao remover, volta a padrão do kernel.
 
 ---
 
-## 4. Exemplo de Configuração (TOML)
+## 3. Configuração
 
 ```toml
+[qos]
+enabled = true
+
 [[qos.interfaces]]
-iface = "eth0" # WAN principal
-download_kbps = 300_000
-upload_kbps = 100_000
+interface = "eth0"
+bandwidth_kbps = 100000
 
 [[qos.profiles]]
-name = "realtime_voip_mgmt"
-class_id = 10
-mode = "shared"
-guaranteed_kbps = 10_000
-max_kbps = 50_000
+name = "voz"
 priority = 1
-set_dscp = 46
+guaranteed_kbps = 10000
+max_kbps = 50000
+dscp = 46
 
-[[qos.profiles]]
-name = "guest_wifi_limit"
-class_id = 30
-mode = "per_client"
-max_kbps = 15_000
-priority = 6
+[[qos.rules]]
+name = "sip"
+profile = "voz"
+protocol = "udp"
+dst_ports = [5060]
 ```
 
----
-
-## 5. Validações & Regras de Negócio
-
-- A soma de `guaranteed_kbps` de todas as classes em uma interface **não pode** exceder a banda total configurada naquela interface (erro na validação).
-- `max_kbps` deve ser `>= guaranteed_kbps` e `<= interface_bandwidth`.
-- No `teardown()`, restaurar a qdisc padrão do kernel na interface.
+A validação recusa garantias acima da banda da interface, prioridade fora de 1 a 7, DSCP acima de 63 e portas sem `tcp` ou `udp`.
 
 ---
 
-## 6. Critérios de Aceite & Testes
+## 4. Testes e limites
 
-1. Validador rejeita perfis cuja soma de banda garantida ultrapassa o link WAN ou com `priority` fora de `1..=7`.
-2. Teste em `netns` com `iperf3` comprovando que o perfil `guest_wifi_limit` limita o fluxo ao teto configurado (±10%) enquanto o tráfego `priority = 1` mantém latência baixa sob carga.
+- `tests/netns/run_gateway_lab.sh` comprova que o tráfego entra na classe do perfil e que as filas somem ao remover a seção. A precisão da banda não foi medida.
+- A remarcação DSCP não foi executada em um kernel real: em user namespace, o kernel recusa regras que alteram cabeçalhos.
+- Limite de banda por cliente não foi implementado.

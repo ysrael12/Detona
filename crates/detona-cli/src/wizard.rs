@@ -4,25 +4,26 @@
 //! (4) Mandatory MFA TOTP (QR Code + 6-digit verification + recovery codes), and (5) WireGuard
 //! `wg-mgmt` tunnel + first peer QR Code / `.conf`.
 
-use chrono::Utc;
+use chrono::{Datelike, Utc};
 use color_eyre::Result;
 use detona_core::{
     Action, AuthPolicyConfig, ConntrackConfig, DefaultsConfig, Direction, FirewallConfig, IpMatch,
-    MatchList, NatRule, ObjectsConfig, PolicyRule, RpfMode, SUPPORTED_SCHEMA_VERSION,
-    SecurityZoneConfig, SystemConfig, TunnelRole, UiBindPolicy, VpnConfig, WebUiConfig,
-    WireGuardTunnelConfig, ZoneName,
+    MatchList, NatRule, ObjectsConfig, PolicyRule, QosConfig, RoutingConfig, RpfMode,
+    SUPPORTED_SCHEMA_VERSION, SecurityZoneConfig, SystemConfig, TunnelRole, UiBindPolicy,
+    VpnConfig, WebUiConfig, WireGuardTunnelConfig, ZoneName,
 };
 use detona_net::NetworkInterface;
+use detona_obs::write_atomic;
 use detona_vpn::{
-    ClientProfileBundle, PeerProvisionRequest, VpnProvider, WireGuardProvider,
-    generate_x25519_keypair, write_secret_file_0600,
+    ClientProfileBundle, PeerProvisionRequest, WireGuardProvider, generate_x25519_keypair,
+    write_secret_file_0600,
 };
 use detona_web::{AdminEnrollment, Authenticator, verify_totp_at};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
-use std::fs;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Final persisted artifacts produced by completing [`SetupWizard`].
@@ -31,6 +32,9 @@ pub struct SetupOutput {
     pub config_path: PathBuf,
     pub auth_db_path: PathBuf,
     pub wg_key_path: PathBuf,
+    pub tls_cert_path: PathBuf,
+    /// SHA-256 of the certificate, as browsers display it.
+    pub tls_fingerprint: String,
     pub peer_bundle: ClientProfileBundle,
     pub recovery_codes: Vec<String>,
 }
@@ -209,7 +213,8 @@ impl SetupWizard {
         match self.step {
             WizardStep::Interfaces => {
                 if self.wan_iface.trim().is_empty() || self.lan_iface.trim().is_empty() {
-                    self.error_banner = Some("WAN and LAN interface names are required.".to_owned());
+                    self.error_banner =
+                        Some("WAN and LAN interface names are required.".to_owned());
                     return;
                 }
                 if self.wan_iface.trim() == self.lan_iface.trim() {
@@ -301,16 +306,22 @@ impl SetupWizard {
             .as_ref()
             .ok_or_else(|| "missing MFA enrollment".to_owned())?;
 
-        let secrets_dir = self.output_dir.join("secrets");
+        // The generated config names these files, and the daemon runs from another directory.
+        let output_dir = std::path::absolute(&self.output_dir).map_err(|e| e.to_string())?;
+        let secrets_dir = output_dir.join("secrets");
         let wg_key_path = secrets_dir.join("wg-mgmt.key");
-        let auth_db_path = self.output_dir.join("auth.db");
-        let config_path = self.output_dir.join("detona.toml");
+        let auth_db_path = output_dir.join("auth.db");
+        let config_path = output_dir.join("detona.toml");
+        let tls_cert_path = output_dir.join("certs/ui.crt");
+        let tls_key_path = output_dir.join("certs/ui.key");
 
         let server_keys = generate_x25519_keypair();
         write_secret_file_0600(&wg_key_path, server_keys.private_key_b64())
             .map_err(|e| e.to_string())?;
-        Authenticator::save_record_0600(&auth_db_path, &enrolled.record)
+        Authenticator::save_users(&auth_db_path, std::slice::from_ref(&enrolled.record))
             .map_err(|e| e.to_string())?;
+
+        let tls_fingerprint = write_self_signed_cert(&tls_cert_path, &tls_key_path, wg_addr)?;
 
         let mut wg_tunnel = WireGuardTunnelConfig {
             iface: "wg-mgmt".to_owned(),
@@ -326,9 +337,7 @@ impl SetupWizard {
         };
 
         let mut provider = WireGuardProvider::new();
-        provider
-            .sync_tunnel(&wg_tunnel, server_keys.public_key_b64().to_owned())
-            .map_err(|e| e.to_string())?;
+        provider.sync_tunnel(&wg_tunnel, server_keys.public_key_b64().to_owned());
         let peer_bundle = provider
             .add_peer(
                 "wg-mgmt",
@@ -414,23 +423,31 @@ impl SetupWizard {
                 } else {
                     UiBindPolicy::VpnAndMgmt
                 },
+                tls_cert_path: tls_cert_path.display().to_string(),
+                tls_key_path: tls_key_path.display().to_string(),
                 ..WebUiConfig::default()
             },
             auth: AuthPolicyConfig::default(),
             vpn: VpnConfig {
                 wireguard: vec![wg_tunnel],
                 ipsec: Vec::new(),
+                openvpn: Vec::new(),
             },
+            routing: RoutingConfig::default(),
+            dos: Vec::new(),
+            qos: QosConfig::default(),
         };
 
         cfg.validate().map_err(|e| e.to_string())?;
         let rendered = toml::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-        write_file(&config_path, &rendered)?;
+        write_atomic(&config_path, rendered.as_bytes(), 0o640).map_err(|e| e.to_string())?;
 
         Ok(SetupOutput {
             config_path,
             auth_db_path,
             wg_key_path,
+            tls_cert_path,
+            tls_fingerprint,
             peer_bundle,
             recovery_codes: enrolled.recovery_codes_plain.clone(),
         })
@@ -470,15 +487,13 @@ impl SetupWizard {
         frame.render_widget(header, layout[0]);
 
         let body_text = self.render_step_body();
-        let body = Paragraph::new(body_text)
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title(" Configuration ")
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Color::Rgb(135, 75, 253))),
-            );
+        let body = Paragraph::new(body_text).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .title(" Configuration ")
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Color::Rgb(135, 75, 253))),
+        );
         frame.render_widget(body, layout[1]);
 
         let banner_text = self
@@ -603,13 +618,31 @@ impl SetupWizard {
     }
 }
 
-fn write_file(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(path, content).map_err(|e| e.to_string())
+/// Creates a certificate for the console's tunnel address and returns its SHA-256 fingerprint.
+fn write_self_signed_cert(cert: &Path, key: &Path, address: IpMatch) -> Result<String, String> {
+    const VALID_YEARS: i32 = 10;
+    let build = || {
+        let names = vec![address.net().addr().to_string(), "detona".to_owned()];
+        let mut params = rcgen::CertificateParams::new(names)?;
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Detona Firewall");
+        let year = Utc::now().year();
+        params.not_before = rcgen::date_time_ymd(year, 1, 1);
+        params.not_after = rcgen::date_time_ymd(year + VALID_YEARS, 1, 1);
+        let key = rcgen::KeyPair::generate()?;
+        Ok::<_, rcgen::Error>((params.self_signed(&key)?, key))
+    };
+    let (certificate, key_pair) = build().map_err(|e| e.to_string())?;
+    write_atomic(key, key_pair.serialize_pem().as_bytes(), 0o600).map_err(|e| e.to_string())?;
+    write_atomic(cert, certificate.pem().as_bytes(), 0o644).map_err(|e| e.to_string())?;
+    let digest = Sha256::digest(certificate.der());
+    Ok(digest
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":"))
 }
 
 #[cfg(test)]
@@ -618,6 +651,7 @@ mod tests {
     use detona_web::generate_totp_code;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use std::fs;
 
     #[test]
     fn setup_wizard_completes_all_5_steps_and_generates_valid_config() {
@@ -684,6 +718,22 @@ mod tests {
         assert!(parsed.web_ui.enabled);
         assert_eq!(parsed.web_ui.port, 8443);
         assert_eq!(parsed.vpn.wireguard.len(), 1);
+
+        // The daemon must accept this output as is: certificate, account, and second factor.
+        let mgmt = detona_daemon::management_ip(&parsed).unwrap();
+        assert!(
+            detona_web::load_tls(&parsed.web_ui, mgmt)
+                .unwrap()
+                .is_some()
+        );
+        let auth =
+            Authenticator::open(&out.auth_db_path, parsed.auth.clone(), 900, 28_800).unwrap();
+        let login = auth
+            .login_step1("netadmin", "Sup3rStr0ng!Edge2026", now)
+            .unwrap();
+        let code = generate_totp_code(&secret, now).unwrap();
+        auth.verify_mfa(&login.mfa_challenge_token.unwrap(), &code, now)
+            .unwrap();
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

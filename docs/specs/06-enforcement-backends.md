@@ -32,10 +32,8 @@ pub trait EnforcementBackend: Send + Sync {
     fn dry_run_check(&self, snapshot: &CompiledFirewallConfig) -> Result<Vec<String>>;
     /// Aplica todo o snapshot de forma atômica.
     fn apply(&mut self, snapshot: &CompiledFirewallConfig) -> Result<ApplyReport>;
-    /// Reverte imediatamente para o snapshot anterior salvo em memória/disco.
-    fn rollback(&mut self) -> Result<()>;
-    /// Lê contadores (pacotes/bytes) por rule_id.
-    fn read_counters(&self) -> Result<HashMap<u32, (u64, u64)>>;
+    /// Lê contadores por regra, ou `None` se o backend não os tem. A reversão é do Safe Apply (Spec 13).
+    fn read_counters(&self) -> Result<Option<CounterSnapshot>>;
     /// Atualiza apenas um set dinâmico (ex.: Threat Feed / Auto-Ban / FQDN) sem recarregar tudo.
     fn sync_dynamic_set(&mut self, set_name: &str, entries: &[IpNet]) -> Result<()>;
     /// Remove a tabela/hooks gerenciados pelo Detona.
@@ -57,10 +55,11 @@ pub trait EnforcementBackend: Send + Sync {
 - **Estrutura de Chains gerada atomicamente:**
   - `chain prerouting_raw` (`type filter hook prerouting priority raw;`) — drop ultrarrápido de Threat Feeds e `@autobanned_v4/v6`.
   - `chain prerouting_nat` (`type nat hook prerouting priority dstnat;`) — DNAT / Port Forwarding / VIP.
-  - `chain input` (`type filter hook input priority filter; policy drop;`) — Anti-Lockout → loopback → `ct state established,related accept` → `ct state invalid drop` → regras `Input`.
-  - `chain forward` (`type filter hook forward priority filter; policy drop;`) — `ct state established,related accept` → `ct state invalid drop` → DoS meters → regras `Zone-to-Zone` (`iifname @zone_LAN oifname @zone_WAN ...`) → dispatch seletivo para `NFQUEUE`.
+  - `chain input` (`type filter hook input priority filter; policy drop;`) — loopback → Anti-Lockout → regras *floating* → `ct state established,related accept` → `ct state invalid drop` → regras `Input`.
+  - `chain forward` (`type filter hook forward priority filter; policy drop;`) — regras *floating* → `ct state established,related accept` → `ct state invalid drop` → DoS meters → regras `Zone-to-Zone` (`iifname @zone_LAN oifname @zone_WAN ...`) → dispatch seletivo para `NFQUEUE`.
   - `chain output` (`type filter hook output priority filter; policy accept;` ou configurável).
   - `chain postrouting_nat` (`type nat hook postrouting priority srcnat;`) — Masquerade / SNAT / 1:1 NAT.
+- **Fidelidade:** todo critério de uma regra vira expressão `nft` ou gera `BackendError::Unsupported`; nunca é descartado, pois isso ampliaria a regra. Listas de serviços negadas usam uma chain auxiliar `policy_<id>` com `return`.
 - **Commits Atômicos:** envia transação única via Netlink (`nftnl` + `mnl`) ou `nft -j -f -` (com `delete table inet detona` + criação da tabela nova no mesmo lote atômico; se falhar, o kernel mantém a versão anterior intacta).
 - **Logging via `NFLOG`:** regras com `log = true` emitem `log group 10 prefix "detona:id=<id>"` para um listener Netlink em Rust, evitando spam no `dmesg`.
 - **Contadores:** cada regra recebe `counter comment "detona:id=<id>"` para leitura em lote via JSON/Netlink.

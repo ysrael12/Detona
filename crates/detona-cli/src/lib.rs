@@ -1,167 +1,181 @@
 //! Application command execution and formatting for the `detona` CLI/TUI binary.
 
+mod apply;
 pub mod cli;
 pub mod dashboard;
+mod serve;
+mod signals;
 pub mod tui;
 pub mod wizard;
 
-use crate::cli::{Cli, Commands, DpiCommands, FeedsCommands, VpnCommands, WebCommands};
+use crate::cli::{
+    Cli, Commands, DpiCommands, FeedsCommands, OpenVpnCommands, VpnCommands, WebCommands,
+};
 use crate::dashboard::EdgeDashboard;
+use crate::signals::{STOP_REQUESTED, StopSignals};
 use crate::tui::InterfaceSelector;
 use crate::wizard::SetupWizard;
 use color_eyre::Result;
-use detona_backend::{EnforcementBackend, NftablesBackend, NftablesCompiler};
+use color_eyre::eyre::eyre;
 use detona_capture::{observe_live, observe_pcap_file};
 use detona_core::{
-    Action, AuthPolicyConfig, ConfigError, Decision, Engine, FirewallConfig, IpMatch, PacketInfo,
-    TunnelRole, WireGuardTunnelConfig, ZoneName,
+    Action, ConfigError, Decision, Engine, FirewallConfig, IpMatch, PacketInfo, TunnelRole,
+    WireGuardTunnelConfig, ZoneName,
 };
 use detona_dpi::{DpiInspector, InspectProfile};
-use detona_intel::FeedPresetsCatalog;
+use detona_intel::{FeedGuardrails, FeedPresetsCatalog};
 use detona_net::{list_interfaces, read_sysctl_status};
-use detona_obs::{MetricsRegistry, RevisionManager, render_line_diff};
+use detona_obs::{RevisionManager, render_line_diff, write_atomic};
 use detona_vpn::{
-    IpsecSiteToSiteCompiler, PeerProvisionRequest, VpnProvider, WireGuardProvider,
-    generate_ipsec_psk, generate_x25519_keypair,
+    IpsecSiteToSiteCompiler, OpenVpnPki, PeerProvisionRequest, WireGuardProvider,
+    generate_ipsec_psk, generate_x25519_keypair, read_psk_secret, render_openvpn_server,
 };
-use detona_web::{Authenticator, WebState, resolve_bind_addrs, serve as serve_web_ui};
-use std::net::IpAddr;
-use std::sync::Arc;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+const DEFAULT_CONFIG: &str = "configs/detona.edge.example.toml";
 const BPF_ENV_VAR: &str = "DETONA_BPF";
 const EXIT_VALIDATION_ERROR: u8 = 3;
 const EXIT_APPLY_ERROR: u8 = 5;
-
-static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn handle_sigint(_: i32) {
-    STOP_REQUESTED.store(true, Ordering::Relaxed);
-}
-
-struct SigintGuard {
-    previous: usize,
-}
-
-impl SigintGuard {
-    fn install() -> std::io::Result<Self> {
-        STOP_REQUESTED.store(false, Ordering::Relaxed);
-        let handler = handle_sigint as *const () as usize;
-        // SAFETY: `handle_sigint` only touches an `AtomicBool` with `Relaxed` ordering,
-        // which is async-signal-safe, and we restore the previous handler on drop.
-        let previous = unsafe { libc::signal(libc::SIGINT, handler) };
-        if previous == libc::SIG_ERR {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(Self { previous })
-    }
-}
-
-impl Drop for SigintGuard {
-    fn drop(&mut self) {
-        // SAFETY: Restores the signal handler returned by `libc::signal` in `install()`.
-        unsafe {
-            libc::signal(libc::SIGINT, self.previous);
-        }
-    }
-}
 
 /// Dispatches the parsed CLI command and returns a Spec 00 exit code.
 ///
 /// # Errors
 /// Returns unrecoverable runtime or I/O errors.
 pub fn run(cli: Cli) -> Result<ExitCode> {
+    match dispatch(cli) {
+        // One place decides how an invalid configuration is reported, for every command.
+        Err(err) => match err.downcast_ref::<ConfigError>() {
+            Some(invalid @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
+                eprintln!("{invalid}");
+                Ok(ExitCode::from(EXIT_VALIDATION_ERROR))
+            }
+            _ => Err(err),
+        },
+        done => done,
+    }
+}
+
+/// Loads `path`, or the built-in example when none was given.
+fn load_config(path: Option<&Path>) -> Result<FirewallConfig> {
+    match path {
+        Some(path) => Ok(FirewallConfig::from_file(path)?),
+        None => {
+            eprintln!("No --config specified; using the built-in example policy (SSH/HTTPS).");
+            Ok(FirewallConfig::built_in_example())
+        }
+    }
+}
+
+/// Loads `path` keeping its original text, comments included.
+fn load_config_text(path: &Path) -> Result<(String, FirewallConfig)> {
+    let raw = fs::read_to_string(path).map_err(|source| ConfigError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let cfg = FirewallConfig::from_toml_str(&raw)?;
+    Ok((raw, cfg))
+}
+
+/// Loads the feed catalog. Feeds are optional, but their absence must be visible.
+fn load_presets(path: &Path) -> FeedPresetsCatalog {
+    FeedPresetsCatalog::from_file(path).unwrap_or_else(|err| {
+        eprintln!(
+            "WARN: no threat feeds loaded: {:#}",
+            color_eyre::Report::from(err)
+        );
+        FeedPresetsCatalog {
+            schema_version: 1,
+            feed_guardrails: FeedGuardrails::default(),
+            threat_feeds: Vec::new(),
+            geoip: Default::default(),
+        }
+    })
+}
+
+fn dispatch(cli: Cli) -> Result<ExitCode> {
     let command = cli.command.unwrap_or(Commands::Tui);
+    let config = cli.config;
+    let config_or_default = || {
+        config
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG))
+    };
 
     match command {
         Commands::Setup { output_dir } => run_setup(&output_dir),
         Commands::Validate { path } => {
-            let target = path
-                .or(cli.config)
-                .unwrap_or_else(|| "configs/detona.edge.example.toml".into());
-            run_validate(&target, cli.json)
+            run_validate(&path.unwrap_or_else(config_or_default), cli.json)
         }
+        Commands::Apply { dry_run: true, .. } => apply::dry_run(&config_or_default(), cli.json),
         Commands::Apply {
-            dry_run,
+            confirm_timeout,
+            no_confirm,
             revisions_dir,
+            ipc_socket,
+            ..
         } => {
-            let target = cli
-                .config
-                .unwrap_or_else(|| "configs/detona.edge.example.toml".into());
-            run_apply(&target, dry_run, &revisions_dir, cli.json)
+            let timeout = (!no_confirm).then(|| Duration::from_secs(confirm_timeout));
+            apply::apply(
+                &config_or_default(),
+                timeout,
+                &revisions_dir,
+                &ipc_socket,
+                cli.json,
+            )
         }
-        Commands::Diff { revisions_dir } => {
-            let target = cli
-                .config
-                .unwrap_or_else(|| "configs/detona.edge.example.toml".into());
-            run_diff(&target, &revisions_dir)
-        }
+        Commands::Confirm { ipc_socket } => apply::confirm(&ipc_socket),
+        Commands::Bans { unban, ipc_socket } => apply::bans(unban, &ipc_socket),
+        Commands::Diff { revisions_dir } => run_diff(&config_or_default(), &revisions_dir),
         Commands::Revisions { revisions_dir } => run_revisions(&revisions_dir, cli.json),
         Commands::Rollback {
             revision_id,
             revisions_dir,
-        } => run_rollback(revision_id.as_deref(), &revisions_dir),
-        Commands::Vpn { action } => run_vpn(action, cli.config.as_deref(), cli.json),
+            ipc_socket,
+        } => apply::rollback(revision_id.as_deref(), &revisions_dir, &ipc_socket),
+        Commands::Vpn { action } => run_vpn(action, &config_or_default(), cli.json),
         Commands::Interfaces => run_interfaces(cli.json),
         Commands::Observe { interface, bpf } => {
-            let Some(engine) = load_engine(cli.config.as_deref())? else {
-                return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
-            };
-            let iface = match interface {
-                Some(name) => name,
-                None => match select_interface_tui()? {
-                    Some(name) => name,
-                    None => {
-                        println!("Selection cancelled.");
-                        return Ok(ExitCode::SUCCESS);
-                    }
-                },
-            };
-            run_observe(&iface, bpf.as_deref(), &engine)
+            let engine = Engine::from_config(&load_config(config.as_deref())?);
+            match interface {
+                Some(iface) => run_observe(&iface, bpf.as_deref(), &engine),
+                None => select_and_observe(bpf.as_deref(), &engine),
+            }
         }
         Commands::Replay { pcap, quiet } => {
-            let Some(engine) = load_engine(cli.config.as_deref())? else {
-                return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
-            };
+            let engine = Engine::from_config(&load_config(config.as_deref())?);
             run_replay(&pcap, &engine, quiet, cli.json)
         }
         Commands::Tui => {
-            let Some(engine) = load_engine(cli.config.as_deref())? else {
-                return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
-            };
-            let Some(iface) = select_interface_tui()? else {
-                println!("Selection cancelled.");
-                return Ok(ExitCode::SUCCESS);
-            };
-            run_observe(&iface, None, &engine)
+            select_and_observe(None, &Engine::from_config(&load_config(config.as_deref())?))
         }
-        Commands::Dashboard { presets } => run_dashboard(cli.config.as_deref(), &presets),
+        Commands::Dashboard { presets } => run_dashboard(config.as_deref(), &presets),
         Commands::Feeds { action } => run_feeds(action, cli.json),
         Commands::Dpi { action } => run_dpi(action, cli.json),
-        Commands::Web { action } => run_web(cli.config.as_deref(), action),
+        Commands::Web {
+            action: WebCommands::Serve(args),
+        } => serve::web(config.as_deref(), &args),
+        Commands::Daemon(args) => serve::daemon(config.as_deref(), args),
+    }
+}
+
+fn select_and_observe(bpf: Option<&str>, engine: &Engine) -> Result<ExitCode> {
+    match select_interface_tui()? {
+        Some(iface) => run_observe(&iface, bpf, engine),
+        None => {
+            println!("Selection cancelled.");
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
 fn run_dashboard(config_path: Option<&Path>, presets_path: &Path) -> Result<ExitCode> {
-    let cfg = match config_path {
-        Some(path) => match FirewallConfig::from_file(path) {
-            Ok(cfg) => cfg,
-            Err(err @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
-                eprintln!("{err}");
-                return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
-            }
-            Err(err) => return Err(err.into()),
-        },
-        None => FirewallConfig::built_in_example(),
-    };
+    let cfg = load_config(config_path)?;
+    let feeds = load_presets(presets_path).threat_feeds;
     let interfaces = list_interfaces()?;
-    let feeds = FeedPresetsCatalog::from_file(presets_path)
-        .map(|c| c.threat_feeds)
-        .unwrap_or_default();
 
     let mut terminal = ratatui::init();
     let res = EdgeDashboard::new(cfg, interfaces, feeds, Vec::new()).run(&mut terminal);
@@ -176,11 +190,7 @@ fn run_feeds(action: FeedsCommands, json: bool) -> Result<ExitCode> {
             let catalog = FeedPresetsCatalog::from_file(&presets)?;
             let selected = match profile.as_deref() {
                 None => catalog.threat_feeds,
-                Some(p) => catalog
-                    .feeds_for_profile(p)
-                    .into_iter()
-                    .cloned()
-                    .collect(),
+                Some(p) => catalog.feeds_for_profile(p).into_iter().cloned().collect(),
             };
 
             if json {
@@ -239,7 +249,11 @@ fn run_dpi(action: DpiCommands, json: bool) -> Result<ExitCode> {
             };
             let inspector = DpiInspector::new(profile, &[], &[]);
             let blocked = inspector.is_domain_blocked(&domain);
-            let verdict = if blocked { "block" } else { "allow_and_offload" };
+            let verdict = if blocked {
+                "block"
+            } else {
+                "allow_and_offload"
+            };
 
             if json {
                 println!(
@@ -262,58 +276,6 @@ fn run_dpi(action: DpiCommands, json: bool) -> Result<ExitCode> {
     }
 }
 
-fn run_web(config_path: Option<&Path>, action: WebCommands) -> Result<ExitCode> {
-    match action {
-        WebCommands::Serve {
-            bind,
-            port,
-            allow_local_dev,
-            presets,
-        } => {
-            let mut cfg = match config_path {
-                Some(path) => FirewallConfig::from_file(path)?,
-                None => FirewallConfig::built_in_example(),
-            };
-            if let Some(p) = port {
-                cfg.web_ui.port = p;
-            }
-
-            let bind_ip: IpAddr = match bind {
-                Some(raw) => raw.parse()?,
-                None if allow_local_dev => IpAddr::from([127, 0, 0, 1]),
-                None => {
-                    eprintln!(
-                        "Refusing to start Web UI without an explicit WireGuard management IP (use `--bind <wg-ip>` or `--allow-local-dev` for 127.0.0.1)."
-                    );
-                    return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
-                }
-            };
-
-            let addrs = resolve_bind_addrs(&cfg.web_ui, Some(bind_ip), None)?;
-            let target = addrs[0];
-            let feeds = FeedPresetsCatalog::from_file(&presets)
-                .map(|c| c.threat_feeds)
-                .unwrap_or_default();
-
-            let auth = Authenticator::new(AuthPolicyConfig::default(), 900, 28_800, None);
-            let metrics = Arc::new(MetricsRegistry::new());
-            let state = WebState::with_telemetry(auth, cfg, metrics, feeds);
-
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()?;
-            rt.block_on(async move {
-                let listener = tokio::net::TcpListener::bind(target).await?;
-                eprintln!(
-                    "Detona Web UI listening on http://{target} (CSP: default-src 'self', /metrics enabled)"
-                );
-                serve_web_ui(listener, state).await
-            })?;
-            Ok(ExitCode::SUCCESS)
-        }
-    }
-}
-
 fn run_setup(output_dir: &Path) -> Result<ExitCode> {
     let interfaces = list_interfaces()?;
     let mut terminal = ratatui::init();
@@ -329,6 +291,9 @@ fn run_setup(output_dir: &Path) -> Result<ExitCode> {
     println!("  Config : {}", out.config_path.display());
     println!("  AuthDB : {} (mode 0600)", out.auth_db_path.display());
     println!("  WG Key : {} (mode 0600)", out.wg_key_path.display());
+    println!("  TLS    : {} (self-signed)", out.tls_cert_path.display());
+    println!("  SHA-256: {}", out.tls_fingerprint);
+    println!("  Compare the fingerprint above with the one your browser shows on first access.");
     println!("\n=== WireGuard Admin Client Profile (shown ONCE — private key not stored) ===");
     println!("{}", out.peer_bundle.client_config_text);
     println!("{}", out.peer_bundle.qr_code_unicode);
@@ -339,71 +304,12 @@ fn run_setup(output_dir: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_apply(path: &Path, dry_run: bool, revisions_dir: &Path, json: bool) -> Result<ExitCode> {
-    let raw = fs::read_to_string(path)?;
-    let cfg = match FirewallConfig::from_toml_str(&raw) {
-        Ok(cfg) => cfg,
-        Err(err @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
-            eprintln!("{err}");
-            return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
-        }
-        Err(err) => return Err(err.into()),
-    };
-
-    if dry_run {
-        let script = NftablesCompiler::render(&cfg)?;
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "dry_run": true,
-                    "table": "inet detona",
-                    "script": script,
-                }))?
-            );
-        } else {
-            print!("{script}");
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let mut backend = NftablesBackend::new();
-    match backend.apply(&cfg) {
-        Ok(report) => {
-            let rev = RevisionManager::new(revisions_dir, 50).save_revision(&raw)?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "applied": true,
-                        "revision_id": rev.id,
-                        "report": report,
-                    }))?
-                );
-            } else {
-                println!(
-                    "Applied atomically to `table inet detona` (revision={}, policies={}, nat={}, {}ms)",
-                    rev.id,
-                    report.rules_installed,
-                    report.nat_rules_installed,
-                    report.duration_ms
-                );
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(err) => {
-            eprintln!("Apply failed: {err}");
-            Ok(ExitCode::from(EXIT_APPLY_ERROR))
-        }
-    }
-}
-
 fn run_diff(path: &Path, revisions_dir: &Path) -> Result<ExitCode> {
     let current = fs::read_to_string(path)?;
-    let mgr = RevisionManager::new(revisions_dir, 50);
-    let Some(latest) = mgr.latest()? else {
+    let mgr = RevisionManager::new(revisions_dir, apply::MAX_REVISIONS);
+    let Some(latest) = mgr.confirmed()? else {
         println!(
-            "No previous revision found in `{}`; entire file would be new.",
+            "No confirmed revision in `{}`; the entire file would be new.",
             revisions_dir.display()
         );
         return Ok(ExitCode::SUCCESS);
@@ -415,7 +321,7 @@ fn run_diff(path: &Path, revisions_dir: &Path) -> Result<ExitCode> {
 }
 
 fn run_revisions(revisions_dir: &Path, json: bool) -> Result<ExitCode> {
-    let mgr = RevisionManager::new(revisions_dir, 50);
+    let mgr = RevisionManager::new(revisions_dir, apply::MAX_REVISIONS);
     let list = mgr.list()?;
     if json {
         println!("{}", serde_json::to_string_pretty(&list)?);
@@ -425,44 +331,74 @@ fn run_revisions(revisions_dir: &Path, json: bool) -> Result<ExitCode> {
         println!("No revisions saved in `{}`.", revisions_dir.display());
         return Ok(ExitCode::SUCCESS);
     }
+    let active = mgr.confirmed()?.map(|r| r.id);
     for (i, rev) in list.iter().enumerate() {
-        println!("{:>2}. {}  ({})", i + 1, rev.id, rev.path.display());
+        let mark = if active.as_ref() == Some(&rev.id) {
+            "  active"
+        } else {
+            ""
+        };
+        println!("{:>2}. {}  ({}){mark}", i + 1, rev.id, rev.path.display());
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_rollback(revision_id: Option<&str>, revisions_dir: &Path) -> Result<ExitCode> {
-    let mgr = RevisionManager::new(revisions_dir, 50);
-    let target_id = match revision_id {
-        Some(id) => id.to_owned(),
-        None => {
-            let list = mgr.list()?;
-            let Some(prev) = list.get(1) else {
-                eprintln!("No previous revision available to roll back to.");
-                return Ok(ExitCode::from(EXIT_APPLY_ERROR));
-            };
-            prev.id.clone()
-        }
+fn run_openvpn(
+    config_path: &Path,
+    tunnel: &str,
+    action: OpenVpnCommands,
+    json: bool,
+) -> Result<ExitCode> {
+    let cfg = FirewallConfig::from_file(config_path)?;
+    let Some(tunnel) = cfg.vpn.openvpn.iter().find(|t| t.name == tunnel) else {
+        return Err(eyre!("no [[vpn.openvpn]] tunnel is named `{tunnel}`"));
     };
-    let content = mgr.load_content(&target_id)?;
-    let cfg = FirewallConfig::from_toml_str(&content)?;
-    let mut backend = NftablesBackend::new();
-    match backend.apply(&cfg) {
-        Ok(report) => {
+    match action {
+        OpenVpnCommands::Init => {
+            OpenVpnPki::init(tunnel)?;
             println!(
-                "Rolled back `table inet detona` to revision `{target_id}` ({}ms)",
-                report.duration_ms
+                "Created the certificate authority in {}.",
+                tunnel.pki_path().display()
             );
-            Ok(ExitCode::SUCCESS)
         }
-        Err(err) => {
-            eprintln!("Rollback failed: {err}");
-            Ok(ExitCode::from(EXIT_APPLY_ERROR))
+        OpenVpnCommands::Server => print!("{}", render_openvpn_server(tunnel)?),
+        OpenVpnCommands::AddClient { name, output } => {
+            if output.exists() {
+                return Err(eyre!("`{}` already exists", output.display()));
+            }
+            let pki = OpenVpnPki::open(tunnel)?;
+            let profile = pki.add_client(tunnel, &name)?;
+            if let Err(err) = write_atomic(&output, profile.as_bytes(), 0o600) {
+                // Nobody holds the key of a profile that was not saved.
+                pki.revoke_client(&name)?;
+                return Err(err.into());
+            }
+            println!("Wrote {} (mode 0600).", output.display());
+        }
+        OpenVpnCommands::RevokeClient { name } => {
+            OpenVpnPki::open(tunnel)?.revoke_client(&name)?;
+            println!("Revoked `{name}`. New connections are refused.");
+        }
+        OpenVpnCommands::Clients => {
+            let clients = OpenVpnPki::open(tunnel)?.clients()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&clients)?);
+            } else {
+                for c in clients {
+                    let state = if c.revoked_unix.is_some() {
+                        "revoked"
+                    } else {
+                        "valid"
+                    };
+                    println!("{:<8} {}  ({})", state, c.name, c.serial);
+                }
+            }
         }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
-fn run_vpn(action: VpnCommands, config_path: Option<&Path>, json: bool) -> Result<ExitCode> {
+fn run_vpn(action: VpnCommands, config_path: &Path, json: bool) -> Result<ExitCode> {
     match action {
         VpnCommands::Keygen => {
             let kp = generate_x25519_keypair();
@@ -494,17 +430,24 @@ fn run_vpn(action: VpnCommands, config_path: Option<&Path>, json: bool) -> Resul
             }
             Ok(ExitCode::SUCCESS)
         }
-        VpnCommands::IpsecRender => {
-            let target = config_path.unwrap_or_else(|| Path::new("configs/detona.edge.example.toml"));
-            let cfg = match FirewallConfig::from_file(target) {
-                Ok(cfg) => cfg,
-                Err(err @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
-                    eprintln!("{err}");
-                    return Ok(ExitCode::from(EXIT_VALIDATION_ERROR));
+        VpnCommands::Openvpn { tunnel, action } => run_openvpn(config_path, &tunnel, action, json),
+        VpnCommands::IpsecRender { output } => {
+            let cfg = FirewallConfig::from_file(config_path)?;
+            if let Some(path) = output {
+                let plan = IpsecSiteToSiteCompiler::render(&cfg.vpn.ipsec, read_psk_secret)?;
+                write_atomic(&path, plan.swanctl_conf.as_bytes(), 0o600)?;
+                println!("Wrote {} (mode 0600).", path.display());
+                for cmd in &plan.xfrm_setup_commands {
+                    println!("{cmd}");
                 }
-                Err(err) => return Err(err.into()),
-            };
-            let plan = IpsecSiteToSiteCompiler::render(&cfg.vpn.ipsec);
+                for note in &plan.notes {
+                    let _ = writeln!(io::stderr(), "NOTE: {note}");
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let plan = IpsecSiteToSiteCompiler::render(&cfg.vpn.ipsec, |_| {
+                Ok("HIDDEN_use_--output".to_owned().into())
+            })?;
             if json {
                 println!(
                     "{}",
@@ -512,10 +455,14 @@ fn run_vpn(action: VpnCommands, config_path: Option<&Path>, json: bool) -> Resul
                         "tunnels": cfg.vpn.ipsec.len(),
                         "swanctl_conf": plan.swanctl_conf,
                         "xfrm_setup_commands": plan.xfrm_setup_commands,
+                        "notes": plan.notes,
                     }))?
                 );
             } else {
                 print!("{}", plan.swanctl_conf);
+                for note in &plan.notes {
+                    println!("\n# {note}");
+                }
                 if !plan.xfrm_setup_commands.is_empty() {
                     println!("\n# Linux XFRM VTI setup commands:");
                     for cmd in &plan.xfrm_setup_commands {
@@ -546,7 +493,7 @@ fn run_vpn(action: VpnCommands, config_path: Option<&Path>, json: bool) -> Resul
                 peers: Vec::new(),
             };
             let mut provider = WireGuardProvider::new();
-            provider.sync_tunnel(&tunnel, server_keys.public_key_b64().to_owned())?;
+            provider.sync_tunnel(&tunnel, server_keys.public_key_b64().to_owned());
             let bundle = provider.add_peer(
                 "wg-mgmt",
                 &PeerProvisionRequest {
@@ -701,26 +648,8 @@ fn select_interface_tui() -> Result<Option<String>> {
     selection
 }
 
-fn load_engine(config_path: Option<&Path>) -> Result<Option<Engine>> {
-    let cfg = match config_path {
-        Some(path) => match FirewallConfig::from_file(path) {
-            Ok(cfg) => cfg,
-            Err(err @ (ConfigError::Parse(_) | ConfigError::Validation(_))) => {
-                eprintln!("{err}");
-                return Ok(None);
-            }
-            Err(err) => return Err(err.into()),
-        },
-        None => {
-            eprintln!("No --config specified; using built-in safe example policy (SSH/HTTPS).");
-            FirewallConfig::built_in_example()
-        }
-    };
-    Ok(Some(Engine::from_config(&cfg)))
-}
-
 fn run_observe(iface: &str, cli_bpf: Option<&str>, engine: &Engine) -> Result<ExitCode> {
-    let _sigint = SigintGuard::install()?;
+    let _signals = StopSignals::install()?;
     let env_bpf = std::env::var(BPF_ENV_VAR).ok();
     let effective_bpf = cli_bpf.or(env_bpf.as_deref());
 
@@ -733,7 +662,13 @@ fn run_observe(iface: &str, cli_bpf: Option<&str>, engine: &Engine) -> Result<Ex
         eprintln!("BPF filter: {bpf}");
     }
 
-    observe_live(iface, effective_bpf, engine, &STOP_REQUESTED, print_decision)?;
+    observe_live(
+        iface,
+        effective_bpf,
+        engine,
+        &STOP_REQUESTED,
+        print_decision,
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 

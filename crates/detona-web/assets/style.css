@@ -44,7 +44,6 @@
   --node-gateway: #D97706;
   --node-wg: #2DD4BF;
   --node-ipsec: #F59E0B;
-  --node-openvpn: #22C55E;
   --node-wan: #CBD5E1;
   --node-lan: #94A3B8;
   --node-dmz: #7D93AE;
@@ -72,7 +71,6 @@
   --node-gateway: #B45309;
   --node-wg: #0E7490;
   --node-ipsec: #92400E;
-  --node-openvpn: #166534;
   --node-wan: #1E293B;
   --node-lan: #475569;
   --node-dmz: #64748B;
@@ -359,6 +357,7 @@ input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var
 .pending-bar { flex-wrap: wrap; align-items: center; border-color: var(--status-warn); }
 .pending-bar > .icon { color: var(--status-warn); }
 .pending-bar > p { flex: 1 1 240px; }
+.pending-diff, .pending-warnings { flex: 1 1 100%; }
 #policy-pending:empty { display: none; }
 
 .empty-state { display: grid; justify-items: center; gap: var(--space-2); padding: var(--space-8) var(--space-4); text-align: center; }
@@ -455,7 +454,7 @@ td code { overflow-wrap: break-word; }
 .glyph-gateway { fill: var(--node-gateway); }
 .glyph-wireguard, .glyph-wireguard_peer { fill: var(--node-wg); }
 .glyph-ipsec_site { fill: var(--node-ipsec); }
-.glyph-ring { fill: none; stroke: var(--node-openvpn); stroke-width: 3; }
+.glyph-ring { fill: none; stroke: var(--node-wan); stroke-width: 3; }
 .glyph-zone_wan { fill: var(--node-wan); }
 .glyph-zone_dmz { fill: var(--node-dmz); }
 .glyph-zone_vpn { fill: var(--node-vpn-zone); }
@@ -487,6 +486,7 @@ td code { overflow-wrap: break-word; }
 .metric-bar-allow { color: var(--status-allow); }
 .metric-bar-drop { color: var(--status-drop); }
 .metric-bar-warn { color: var(--status-warn); }
+.topbar > .badge { white-space: nowrap; }
 .code-box { margin: 0; padding: var(--space-3); border-radius: var(--radius-md); background: var(--bg-inset); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---- Dialogs and toasts ---- */

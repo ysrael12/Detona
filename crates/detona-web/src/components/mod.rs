@@ -17,6 +17,7 @@ pub mod search;
 pub mod vpn_topology;
 
 use crate::auth::SessionInfo;
+use crate::http::CSRF_HEADER;
 use chrono::Utc;
 use icons::icon;
 
@@ -140,6 +141,12 @@ pub fn truncate(input: &str, max: usize) -> String {
     let mut out: String = input.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Formats a measurement, or a dash when nothing measures it.
+#[must_use]
+pub fn measured<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| "—".to_owned(), |v| v.to_string())
 }
 
 /// Renders a neutral or toned text badge (`accent`, `wg`, `warn`, `allow`, `drop`, `slate`).
@@ -313,9 +320,13 @@ fn brand() -> String {
 
 /// Renders the full HTML5 document loading only same-origin embedded assets.
 #[must_use]
-pub fn render_page_shell(session: Option<&SessionInfo>, initial_body: &str) -> String {
+pub fn render_page_shell(
+    session: Option<&SessionInfo>,
+    initial_body: &str,
+    simulation: bool,
+) -> String {
     let app_inner = match session {
-        Some(sess) => render_authenticated_layout(sess, "overview", initial_body),
+        Some(sess) => render_authenticated_layout(sess, "overview", initial_body, simulation),
         None => render_auth_layout(initial_body),
     };
 
@@ -400,6 +411,7 @@ pub fn render_authenticated_layout(
     session: &SessionInfo,
     active_tab: &str,
     workspace_html: &str,
+    simulation: bool,
 ) -> String {
     let crumb = NAV_GROUPS
         .iter()
@@ -408,7 +420,7 @@ pub fn render_authenticated_layout(
         .map_or("Overview", |item| item.label);
 
     format!(
-        r##"<div class="app-shell">
+        r##"<div class="app-shell" hx-headers="{csrf_header}">
   <aside class="sidebar" aria-label="Primary navigation">
     {brand}
     {nav}
@@ -416,6 +428,7 @@ pub fn render_authenticated_layout(
   <header class="topbar">
     <button type="button" class="icon-btn mobile-only" data-open-dialog="mobile-nav-drawer" aria-haspopup="dialog" aria-label="Open navigation">{menu}</button>
     <p class="crumb"><span class="crumb-root">Console / </span><span data-crumb>{crumb}</span></p>
+    {mode}
     <div class="topbar-actions">
       <button type="button" class="btn btn-secondary search-trigger" data-open-dialog="cmd-palette" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search the console">{search}<span class="search-text">Search</span><kbd>Ctrl K</kbd></button>
       {theme}
@@ -423,7 +436,7 @@ pub fn render_authenticated_layout(
       <button type="button" class="btn btn-secondary" hx-post="/ui/auth/logout" hx-target="#app-root" hx-swap="innerHTML">Sign out</button>
     </div>
   </header>
-  <main id="workspace" class="workspace" tabindex="-1" data-csrf="{csrf}">{workspace_html}</main>
+  <main id="workspace" class="workspace" tabindex="-1">{workspace_html}</main>
   <div id="workspace-loading" class="workspace-loading htmx-indicator"><span class="sr-only">Loading view</span>{skeleton}</div>
   {footer}
 </div>
@@ -449,7 +462,12 @@ pub fn render_authenticated_layout(
         theme = theme_toggle(),
         user = esc(&session.username),
         role = badge(session.role.label(), "slate"),
-        csrf = esc(&session.csrf_token),
+        csrf_header = esc(&serde_json::json!({ CSRF_HEADER: session.csrf_token }).to_string()),
+        mode = if simulation {
+            status_badge("Simulation", "warn")
+        } else {
+            String::new()
+        },
         skeleton = render_skeleton_table(6),
         footer = render_footer(),
         net_error = render_error_banner(
@@ -467,7 +485,10 @@ mod tests {
 
     #[test]
     fn helpers_escape_encode_and_truncate() {
-        assert_eq!(esc(r#"<a b="c">'&"#), "&lt;a b=&quot;c&quot;&gt;&#x27;&amp;");
+        assert_eq!(
+            esc(r#"<a b="c">'&"#),
+            "&lt;a b=&quot;c&quot;&gt;&#x27;&amp;"
+        );
         assert_eq!(url_encode("a/b c?é"), "a%2Fb%20c%3F%C3%A9");
         assert_eq!(dom_slug("feed one/2"), "feed-one-2");
         assert_eq!(truncate("matriz", 6), "matriz");

@@ -111,7 +111,10 @@ async fn feeds_handler(
     Query(query): Query<FeedFilterQuery>,
 ) -> Response {
     let feeds = state.feeds.read().expect("feeds lock poisoned");
-    html_response(StatusCode::OK, render_feeds_panel(&feeds, query.profile.as_deref()))
+    html_response(
+        StatusCode::OK,
+        render_feeds_panel(&feeds, &state.metrics.feeds(), query.profile.as_deref()),
+    )
 }
 
 async fn metrics_view_handler(State(state): State<Arc<WebState>>, _: Session) -> Response {
@@ -122,10 +125,7 @@ async fn metrics_live_handler(State(state): State<Arc<WebState>>, _: Session) ->
     html_response(StatusCode::OK, render_metrics_live(&state.metrics))
 }
 
-async fn rbac_handler(
-    State(state): State<Arc<WebState>>,
-    Session(session): Session,
-) -> Response {
+async fn rbac_handler(State(state): State<Arc<WebState>>, Session(session): Session) -> Response {
     let users = state.auth.list_users(now_unix());
     html_response(StatusCode::OK, render_rbac_panel(&users, session.role))
 }

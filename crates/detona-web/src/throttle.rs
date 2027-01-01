@@ -23,7 +23,8 @@ impl LoginThrottle {
     }
 
     pub(crate) fn sweep(&self, now_unix: u64) {
-        self.windows.retain(|_, (start, _)| now_unix.saturating_sub(*start) < WINDOW_SECS);
+        self.windows
+            .retain(|_, (start, _)| now_unix.saturating_sub(*start) < WINDOW_SECS);
     }
 }
 

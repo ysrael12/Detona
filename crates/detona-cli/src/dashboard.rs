@@ -77,7 +77,9 @@ impl EdgeDashboard {
                         self.select_tab((self.active_tab + 1) % TAB_TITLES.len());
                     }
                     KeyCode::BackTab | KeyCode::Left => {
-                        self.select_tab((self.active_tab + TAB_TITLES.len() - 1) % TAB_TITLES.len());
+                        self.select_tab(
+                            (self.active_tab + TAB_TITLES.len() - 1) % TAB_TITLES.len(),
+                        );
                     }
                     KeyCode::Char(' ') => self.paused = !self.paused,
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -190,7 +192,10 @@ impl EdgeDashboard {
                 self.interfaces.len(),
                 up_ifaces
             )),
-            Line::from(format!("Threat Feeds   : {} free presets", self.feeds.len())),
+            Line::from(format!(
+                "Threat Feeds   : {} free presets",
+                self.feeds.len()
+            )),
             Line::from(format!(
                 "Conntrack      : {} (max {} sessions)",
                 if self.config.conntrack.enabled {
@@ -203,7 +208,7 @@ impl EdgeDashboard {
             Line::from(format!("Buffered Events: {}", self.events.len())),
             Line::from(""),
             Line::from(Span::styled(
-                "Dataplane: nftables + NFQUEUE DPI + tc QoS + PBR Multi-WAN",
+                "Dataplane: nftables",
                 Style::default().fg(Color::Green),
             )),
         ];
@@ -246,8 +251,11 @@ impl EdgeDashboard {
             ],
         )
         .header(
-            Row::new(["Time", "Module", "Severity", "Event Payload"])
-                .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Row::new(["Time", "Module", "Severity", "Event Payload"]).style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
         )
         .block(
             Block::default()
@@ -295,14 +303,16 @@ impl EdgeDashboard {
             ],
         )
         .header(
-            Row::new(["ID", "Rule Name", "From Zone", "To Zone", "Action", "Log"])
-                .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Row::new(["ID", "Rule Name", "From Zone", "To Zone", "Action", "Log"]).style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
         )
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Active Policies ({}) ", self.config.policies.len())),
-        );
+        .block(Block::default().borders(Borders::ALL).title(format!(
+            " Active Policies ({}) ",
+            self.config.policies.len()
+        )));
         frame.render_widget(table, area);
     }
 
@@ -325,7 +335,9 @@ impl EdgeDashboard {
                 self.config.conntrack.udp_assured_secs
             )),
             Line::from(""),
-            Line::from("Tip: Run `detona observe <iface>` or `detona replay --pcap <file>` to populate live flows."),
+            Line::from(
+                "Tip: Run `detona observe <iface>` or `detona replay --pcap <file>` to populate live flows.",
+            ),
         ];
         frame.render_widget(
             Paragraph::new(lines)
@@ -366,13 +378,16 @@ impl EdgeDashboard {
             ],
         )
         .header(
-            Row::new(["Feed Name", "Profile", "Format", "Direction", "Refresh"])
-                .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Row::new(["Feed Name", "Profile", "Format", "Direction", "Refresh"]).style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
         )
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(format!(" Threat Intelligence & DoS/DPI ({}) ", self.feeds.len())),
+                .title(format!(" Threat Intelligence ({}) ", self.feeds.len())),
         );
         frame.render_widget(table, area);
     }
@@ -410,14 +425,16 @@ impl EdgeDashboard {
             ],
         )
         .header(
-            Row::new(["Interface", "Kind", "State", "Addresses"])
-                .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+            Row::new(["Interface", "Kind", "State", "Addresses"]).style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
         )
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" Packet Capture Interfaces ({}) ", self.interfaces.len())),
-        );
+        .block(Block::default().borders(Borders::ALL).title(format!(
+            " Packet Capture Interfaces ({}) ",
+            self.interfaces.len()
+        )));
         frame.render_widget(table, area);
     }
 
@@ -440,10 +457,9 @@ mod tests {
 
     #[test]
     fn renders_all_six_tabs_cleanly_at_80x24_and_120x40() {
-        let catalog = FeedPresetsCatalog::from_toml_str(include_str!(
-            "../../../configs/feeds.presets.toml"
-        ))
-        .unwrap();
+        let catalog =
+            FeedPresetsCatalog::from_toml_str(include_str!("../../../configs/feeds.presets.toml"))
+                .unwrap();
         let events = vec![EventRecord::now(
             "detona-test",
             Severity::Warning,

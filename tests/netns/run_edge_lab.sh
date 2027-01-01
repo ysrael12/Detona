@@ -128,7 +128,7 @@ action = { type = "accept" }
 EOF
 
 echo "[3/5] Aplicando configuração Detona dentro de detona_gw..."
-ip netns exec detona_gw "${DETONA_BIN}" --config "${TMP_DIR}/lab.toml" apply --revisions-dir "${TMP_DIR}/revs"
+ip netns exec detona_gw "${DETONA_BIN}" --config "${TMP_DIR}/lab.toml" apply --no-confirm --revisions-dir "${TMP_DIR}/revs" --ipc-socket "${TMP_DIR}/none.sock"
 
 echo "[4/5] Verificando isolamento ADR-0002 (tabela external_app intacta)..."
 ip netns exec detona_gw nft list table inet external_app >/dev/null

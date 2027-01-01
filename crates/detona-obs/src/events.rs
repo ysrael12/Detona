@@ -59,6 +59,8 @@ pub enum SecurityEvent {
         actor: String,
         action: String,
         revision_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }
 
@@ -110,7 +112,10 @@ pub fn format_syslog_rfc5424(record: &EventRecord) -> String {
         record.hostname.as_str()
     };
     let payload = serde_json::to_string(&record.event).unwrap_or_else(|_| "{}".to_owned());
-    format!("<{pri}>1 {ts} {host} detona - {} - {payload}", record.msg_id())
+    format!(
+        "<{pri}>1 {ts} {host} detona - {} - {payload}",
+        record.msg_id()
+    )
 }
 
 /// Bounded, non-blocking event pipeline that drops the oldest event under backpressure (Spec 13).
@@ -164,7 +169,10 @@ impl EventPipeline {
     /// Number of currently queued events.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.queue.lock().expect("event pipeline lock poisoned").len()
+        self.queue
+            .lock()
+            .expect("event pipeline lock poisoned")
+            .len()
     }
 
     /// Returns `true` if no events are buffered.

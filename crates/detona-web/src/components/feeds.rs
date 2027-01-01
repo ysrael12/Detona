@@ -1,9 +1,10 @@
 //! Threat Intelligence Feeds HTMX component with dynamic profile filtering (Spec 08).
 
-use crate::components::{
-    WORKSPACE_SWAP, badge, dom_slug, esc, render_empty_state, status_badge,
-};
+use crate::components::{WORKSPACE_SWAP, badge, dom_slug, esc, render_empty_state, status_badge};
+use chrono::DateTime;
 use detona_intel::ThreatFeedConfig;
+use detona_obs::FeedStatus;
+use std::collections::BTreeMap;
 
 /// Formats a refresh interval in the largest unit that divides it exactly.
 fn human_interval(secs: u64) -> String {
@@ -15,9 +16,39 @@ fn human_interval(secs: u64) -> String {
     }
 }
 
+/// Describes the last refresh. Feeds nothing loads must not look like active protection.
+fn describe_status(status: Option<&FeedStatus>) -> String {
+    let Some(status) = status else {
+        return status_badge("Not loaded", "muted");
+    };
+    let entries = match status
+        .updated_unix
+        .and_then(|t| DateTime::from_timestamp(i64::try_from(t).ok()?, 0))
+    {
+        Some(at) => format!(
+            r#"<br /><span class="muted">{} networks from {} UTC</span>"#,
+            status.entries,
+            at.format("%Y-%m-%d %H:%M")
+        ),
+        None => String::new(),
+    };
+    match &status.error {
+        Some(err) => format!(
+            r#"{}{entries}<br /><span class="muted">{}</span>"#,
+            status_badge("Error", "warn"),
+            esc(err)
+        ),
+        None => status_badge("Active", "allow") + &entries,
+    }
+}
+
 /// Renders the Threat Feeds panel with HTMX profile filter buttons.
 #[must_use]
-pub fn render_feeds_panel(feeds: &[ThreatFeedConfig], active_profile: Option<&str>) -> String {
+pub fn render_feeds_panel(
+    feeds: &[ThreatFeedConfig],
+    statuses: &BTreeMap<String, FeedStatus>,
+    active_profile: Option<&str>,
+) -> String {
     let profiles = [
         (None, "All feeds"),
         (Some("security_core"), "Security core"),
@@ -54,6 +85,7 @@ pub fn render_feeds_panel(feeds: &[ThreatFeedConfig], active_profile: Option<&st
   <td class="num">{refresh}</td>
   <td class="num">{max}</td>
   <td>{act}</td>
+  <td>{status}</td>
 </tr>"#,
             slug = dom_slug(&f.name),
             name = esc(&f.name),
@@ -62,7 +94,8 @@ pub fn render_feeds_panel(feeds: &[ThreatFeedConfig], active_profile: Option<&st
             dir = f.direction,
             refresh = human_interval(f.refresh_interval_secs),
             max = f.max_entries,
-            act = status_badge(&f.action.to_string(), "drop"),
+            act = badge(&f.action.to_string(), "slate"),
+            status = describe_status(statuses.get(&f.name)),
         ));
     }
 
@@ -84,7 +117,7 @@ pub fn render_feeds_panel(feeds: &[ThreatFeedConfig], active_profile: Option<&st
     } else {
         format!(
             r#"<div class="table-wrap" role="region" aria-label="Threat feeds table" tabindex="0"><table>
-<thead><tr><th scope="col">Feed</th><th scope="col">Profile</th><th scope="col">Format</th><th scope="col">Direction</th><th scope="col" class="num">Refresh</th><th scope="col" class="num">Max entries</th><th scope="col">Action</th></tr></thead>
+<thead><tr><th scope="col">Feed</th><th scope="col">Profile</th><th scope="col">Format</th><th scope="col">Direction</th><th scope="col" class="num">Refresh</th><th scope="col" class="num">Max entries</th><th scope="col">Action</th><th scope="col">Status</th></tr></thead>
 <tbody>{rows}</tbody></table></div>"#
         )
     };
@@ -111,7 +144,10 @@ mod tests {
         assert_eq!(human_interval(21_600), "6 h");
         assert_eq!(human_interval(90), "90 s");
         assert_eq!(human_interval(0), "0 s");
-        assert!(render_feeds_panel(&[], None).contains("empty-state"));
-        assert!(render_feeds_panel(&[], Some("aggressive")).contains("Show all feeds"));
+        assert!(render_feeds_panel(&[], &BTreeMap::new(), None).contains("empty-state"));
+        assert!(
+            render_feeds_panel(&[], &BTreeMap::new(), Some("aggressive"))
+                .contains("Show all feeds")
+        );
     }
 }

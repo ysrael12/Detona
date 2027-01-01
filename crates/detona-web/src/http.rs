@@ -9,8 +9,8 @@ use crate::components::{render_auth_layout, toast_oob};
 use crate::state::{WebState, now_unix};
 use crate::tls::ClientAddr;
 use axum::Json;
-use axum::extract::connect_info::ConnectInfo;
 use axum::extract::FromRequestParts;
+use axum::extract::connect_info::ConnectInfo;
 use axum::http::header::{
     CONTENT_SECURITY_POLICY, COOKIE, REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
     X_FRAME_OPTIONS,
@@ -47,7 +47,9 @@ impl FromRequestParts<Arc<WebState>> for Session {
         parts: &mut Parts,
         state: &Arc<WebState>,
     ) -> Result<Self, Response> {
-        current_session(state, &parts.headers).map(Self).ok_or_else(session_expired)
+        current_session(state, &parts.headers)
+            .map(Self)
+            .ok_or_else(session_expired)
     }
 }
 
@@ -58,12 +60,14 @@ impl FromRequestParts<Arc<WebState>> for ApiSession {
         parts: &mut Parts,
         state: &Arc<WebState>,
     ) -> Result<Self, Response> {
-        current_session(state, &parts.headers).map(|_| Self).ok_or_else(|| {
-            json_response(
-                StatusCode::UNAUTHORIZED,
-                serde_json::json!({ "error": "authentication_required" }),
-            )
-        })
+        current_session(state, &parts.headers)
+            .map(|_| Self)
+            .ok_or_else(|| {
+                json_response(
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({ "error": "authentication_required" }),
+                )
+            })
     }
 }
 
@@ -75,7 +79,11 @@ impl FromRequestParts<Arc<WebState>> for CsrfSession {
         state: &Arc<WebState>,
     ) -> Result<Self, Response> {
         let Session(session) = Session::from_request_parts(parts, state).await?;
-        let token = parts.headers.get(CSRF_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let token = parts
+            .headers
+            .get(CSRF_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
         if session.csrf_matches(token) {
             Ok(Self(session))
         } else {
@@ -110,7 +118,12 @@ impl<S: Sync> FromRequestParts<S> for ClientIp {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
-        Ok(Self(parts.extensions.get::<ConnectInfo<ClientAddr>>().map(|info| info.0.0.ip())))
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ConnectInfo<ClientAddr>>()
+                .map(|info| info.0.0.ip()),
+        ))
     }
 }
 
@@ -130,9 +143,8 @@ pub(crate) fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
 /// Sets the session cookie, or clears it when `token` is `None`.
 pub(crate) fn set_session_cookie(response: &mut Response, token: Option<&str>) {
     let (value, expiry) = token.map_or(("", "; Max-Age=0"), |t| (t, ""));
-    let cookie = format!(
-        "{SESSION_COOKIE_NAME}={value}; HttpOnly; Secure; SameSite=Strict; Path=/{expiry}"
-    );
+    let cookie =
+        format!("{SESSION_COOKIE_NAME}={value}; HttpOnly; Secure; SameSite=Strict; Path=/{expiry}");
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         response.headers_mut().append(SET_COOKIE, val);
     }
@@ -178,6 +190,9 @@ pub(crate) fn with_security_headers(mut resp: Response) -> Response {
     h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    h.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'"));
+    h.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'self'"),
+    );
     resp
 }
